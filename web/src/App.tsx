@@ -2014,6 +2014,96 @@ function RunsPage({
   );
 }
 
+function RateLimitsPanel({ notice }: { notice: (s: string) => void }) {
+  const [saved, setSaved] = useState<Obj | null>(null),
+    [form, setForm] = useState({ ai: "0", notifications: "0", retries: "2" }),
+    [saving, setSaving] = useState(false),
+    [error, setError] = useState("");
+  const show = (r: Obj) => {
+    setSaved(r);
+    setForm({
+      ai: String(r.ai_requests_per_minute),
+      notifications: String(r.notification_requests_per_minute),
+      retries: String(r.max_retries),
+    });
+  };
+  useEffect(() => {
+    api<Obj>("/rate-limits")
+      .then(show)
+      .catch((e) => setError((e as Error).message));
+  }, []);
+  const whole = (v: string, max: number) =>
+    /^\d+$/.test(v.trim()) && Number(v) <= max;
+  const valid =
+    whole(form.ai, 10000) && whole(form.notifications, 10000) && whole(form.retries, 10);
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      show(
+        await api<Obj>("/rate-limits", "POST", {
+          ai_requests_per_minute: Number(form.ai),
+          notification_requests_per_minute: Number(form.notifications),
+          max_retries: Number(form.retries),
+        }),
+      );
+      notice("Rate limits saved. They apply from the next run.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const field = (
+    label: string,
+    key: "ai" | "notifications" | "retries",
+    max: number,
+  ) => (
+    <label className="settings-line">
+      <span>{label}</span>
+      <input
+        inputMode="numeric"
+        value={form[key]}
+        aria-invalid={!whole(form[key], max)}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+        style={{ width: 90 }}
+      />
+    </label>
+  );
+  return (
+    <section className="panel-card setting-panel">
+      <div className="setting-icon">
+        <SlidersHorizontal size={19} />
+      </div>
+      <div>
+        <h3>Rate limits</h3>
+        <p>
+          Slow down calls to AI providers and notification destinations. Requests over the
+          limit wait instead of failing. Use 0 for no limit.
+        </p>
+        {field("AI requests per minute, per provider", "ai", 10000)}
+        {field("Notification requests per minute, per destination", "notifications", 10000)}
+        {field("Retries after HTTP 429, 502, 503 or 504", "retries", 10)}
+        {saved && (
+          <div className="settings-line">
+            <span>Requests delayed since start</span>
+            <b>
+              {saved.delayed_requests} ({saved.waited_seconds}s waiting)
+            </b>
+          </div>
+        )}
+        {error && (
+          <div className="settings-line" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+        <button className="btn secondary" onClick={() => void save()} disabled={!valid || saving}>
+          Save rate limits
+        </button>
+      </div>
+    </section>
+  );
+}
 function SettingsPage({
   data,
   notice,
@@ -2310,6 +2400,7 @@ function SettingsPage({
             </a>
           </div>
         </section>
+        <RateLimitsPanel notice={notice} />
         <section className="panel-card setting-panel">
           <div className="setting-icon amber">
             <Boxes size={19} />

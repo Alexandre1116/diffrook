@@ -185,9 +185,13 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
             timeout,
             client: &ctx.client,
             spent: &ctx.usage,
+            rate: &ctx.rate,
         })
         .await?;
-        parsed_results.push(providers::parse_json_object::<ModelResult>(&raw)?);
+        parsed_results.push(
+            providers::parse_json_object::<ModelResult>(&raw)
+                .map_err(|e| anyhow!("{e} ({})", providers::response_shape(&raw)))?,
+        );
     }
     let mut summaries = Vec::new();
     let mut all_findings = Vec::new();
@@ -787,7 +791,7 @@ async fn publish_notifications(
                     .await
                 }
                 "discord" | "slack" | "teams" | "webhook" => {
-                    crate::notifications::send(n, &message, &ctx.client).await
+                    crate::notifications::send(n, &message, &ctx.client, &ctx.rate).await
                 }
                 _ => Ok(()),
             };

@@ -75,6 +75,10 @@ repository on your behalf.
 
 Each automation has its own model. Models must follow structured-output instructions for findings and file changes. Provider compatibility and review quality depend on the configured model. The application never treats model output as permission to enable a write action.
 
+### Rate limits and retries
+
+Settings has a Rate limits section. It sets how many requests per minute Diffrook sends to each AI provider and to each external notification destination (Discord, Slack, Teams, webhook), and how many times it retries after HTTP 429, 502, 503 or 504. A retry waits for the `Retry-After` time when the server sends one, and backs off from 2 seconds otherwise. Requests over a limit wait instead of failing. 0 means no limit. The defaults are no limits and 2 retries. The waiting time counts toward the automation timeout.
+
 ## Reviews and fixes
 
 Reviews use the repository tree and file contents to inspect changes in context. Runs record coverage and skipped content when configured limits are reached. A completed review is not proof that a merge is safe.

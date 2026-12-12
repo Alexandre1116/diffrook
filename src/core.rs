@@ -34,6 +34,8 @@ pub struct AppState {
     pub license: Arc<crate::licensing::License>,
     pub rate_limiter: Arc<tokio::sync::Mutex<crate::security::RateLimiter>>,
     pub password_slots: Arc<tokio::sync::Semaphore>,
+    /// Request pacing shared by every run, so a minute's count carries over.
+    pub limiter: Arc<crate::limits::Limiter>,
     pub dummy_password_hash: Arc<String>,
     pub oidc_metadata: Arc<
         tokio::sync::Mutex<
@@ -136,6 +138,7 @@ impl AppState {
             license: Arc::new(license),
             rate_limiter: Arc::new(tokio::sync::Mutex::new(Default::default())),
             password_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            limiter: Arc::new(Default::default()),
             dummy_password_hash: Arc::new(dummy_password_hash),
             oidc_metadata: Arc::new(tokio::sync::Mutex::new(None)),
         })

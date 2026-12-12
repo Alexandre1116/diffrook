@@ -507,3 +507,55 @@ async fn public_catalog_lists_approved_prices_but_never_offers_cloud_activation(
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn rate_limit_settings_are_saved_validated_and_need_a_login() {
+    let (_dir, _state, app, cookie, _input) = fixture().await;
+    let (status, _) = call(&app, "GET", "/api/rate-limits", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/rate-limits",
+        Some(json!({"max_retries": 1})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = call(&app, "GET", "/api/rate-limits", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ai_requests_per_minute"], 0);
+    assert_eq!(body["max_retries"], 2);
+    assert_eq!(body["delayed_requests"], 0);
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/rate-limits",
+        Some(json!({"ai_requests_per_minute": 20})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ai_requests_per_minute"], 20);
+    assert_eq!(body["max_retries"], 2, "fields left out keep their value");
+
+    let (status, body) = call(&app, "GET", "/api/rate-limits", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ai_requests_per_minute"], 20);
+
+    for bad in [
+        json!({"max_retries": 99}),
+        json!({"ai_requests_per_minute": -3}),
+        json!({"notification_requests_per_minute": "x"}),
+    ] {
+        let (status, _) = call(&app, "POST", "/api/rate-limits", Some(bad), Some(&cookie)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (_, body) = call(&app, "GET", "/api/rate-limits", None, Some(&cookie)).await;
+    assert_eq!(
+        body["ai_requests_per_minute"], 20,
+        "a rejected change leaves the setting alone"
+    );
+}

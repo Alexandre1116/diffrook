@@ -125,6 +125,7 @@ pub struct Call<'a> {
     pub timeout: Duration,
     pub client: &'a reqwest::Client,
     pub spent: &'a std::sync::Mutex<TokenUsage>,
+    pub rate: &'a crate::limits::RateControl,
 }
 
 /// Runs one model call and records what it cost as soon as the provider
@@ -140,6 +141,7 @@ pub async fn complete(request: Call<'_>) -> Result<String> {
         timeout,
         client,
         spent,
+        rate,
     } = request;
     if system.len().saturating_add(prompt.len()) > 180_000 {
         bail!("model request exceeds the 180000 character safety limit");
@@ -160,46 +162,69 @@ pub async fn complete(request: Call<'_>) -> Result<String> {
         }
     };
     let base = trim_slash(base);
-    let request = match kind {
-        "openai" => {
-            let mut req = client
-                .post(format!("{base}/chat/completions"))
-                .timeout(timeout)
-                .header(reqwest::header::CONTENT_TYPE, "application/json");
-            if let Some(key) = api_key {
-                req = req.bearer_auth(key);
+    let limit_key = format!(
+        "ai:{}",
+        provider.get("id").and_then(Value::as_str).unwrap_or(base)
+    );
+    let build = || -> Result<reqwest::RequestBuilder> {
+        Ok(match kind {
+            "openai" => {
+                let mut req = client
+                    .post(format!("{base}/chat/completions"))
+                    .timeout(timeout)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json");
+                if let Some(key) = api_key {
+                    req = req.bearer_auth(key);
+                }
+                let mut body = json!({"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}]});
+                let token_parameter = provider["token_parameter"].as_str().unwrap_or("max_tokens");
+                body[token_parameter] = json!(max_output_tokens);
+                if provider["json_mode"] == true {
+                    body["response_format"] = json!({"type":"json_object"});
+                }
+                req.json(&body)
             }
-            let mut body = json!({"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}]});
-            let token_parameter = provider["token_parameter"].as_str().unwrap_or("max_tokens");
-            body[token_parameter] = json!(max_output_tokens);
-            if provider["json_mode"] == true {
-                body["response_format"] = json!({"type":"json_object"});
+            "ollama" => {
+                let mut req = client.post(format!("{base}/api/chat")).timeout(timeout);
+                if let Some(key) = api_key {
+                    req = req.bearer_auth(key);
+                }
+                req.json(&json!({"model":model,"stream":false,"format":"json","options":{"temperature":0,"num_predict":max_output_tokens},"messages":[{"role":"system","content":system},{"role":"user","content":prompt}]}))
             }
-            req.json(&body)
-        }
-        "ollama" => {
-            let mut req = client.post(format!("{base}/api/chat")).timeout(timeout);
-            if let Some(key) = api_key {
-                req = req.bearer_auth(key);
+            "anthropic" => {
+                let mut req = client
+                    .post(format!("{base}/v1/messages"))
+                    .timeout(timeout)
+                    .header("anthropic-version", "2023-06-01");
+                if let Some(key) = api_key {
+                    req = req.header("x-api-key", key);
+                }
+                req.json(&json!({"model":model,"max_tokens":max_output_tokens,"system":system,"messages":[{"role":"user","content":prompt}]}))
             }
-            req.json(&json!({"model":model,"stream":false,"format":"json","options":{"temperature":0,"num_predict":max_output_tokens},"messages":[{"role":"system","content":system},{"role":"user","content":prompt}]}))
-        }
-        "anthropic" => {
-            let mut req = client
-                .post(format!("{base}/v1/messages"))
-                .timeout(timeout)
-                .header("anthropic-version", "2023-06-01");
-            if let Some(key) = api_key {
-                req = req.header("x-api-key", key);
-            }
-            req.json(&json!({"model":model,"max_tokens":max_output_tokens,"system":system,"messages":[{"role":"user","content":prompt}]}))
-        }
-        other => bail!("unsupported provider kind: {other}"),
+            other => bail!("unsupported provider kind: {other}"),
+        })
     };
-    let response = request.send_safe().await.context("sending model request")?;
-    let status = response.status();
-    let bytes = crate::network::read_body(response, 8 * 1024 * 1024).await?;
-    let body: Value = serde_json::from_slice(&bytes).context("decoding model response")?;
+    let mut attempt = 0u32;
+    let (status, body) = loop {
+        rate.limiter
+            .acquire(&limit_key, rate.config.ai_requests_per_minute)
+            .await;
+        let response = build()?
+            .send_safe()
+            .await
+            .context("sending model request")?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = crate::network::read_body(response, 8 * 1024 * 1024).await?;
+        if let Some(pause) = rate.retry_delay(status, &headers, attempt) {
+            rate.limiter.note_retry(pause);
+            tokio::time::sleep(pause).await;
+            attempt += 1;
+            continue;
+        }
+        let body: Value = serde_json::from_slice(&bytes).context("decoding model response")?;
+        break (status, body);
+    };
     // Count the call before checking the body: providers bill what they
     // generate, and a gateway that answers badly may already have spent it.
     let tokens = usage_for(kind, &body);
@@ -275,6 +300,21 @@ pub fn parse_json_object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T
         trimmed
     };
     serde_json::from_str(body).context("model returned invalid JSON")
+}
+
+/// Length and ending of a model answer that did not parse. An answer cut off
+/// by `max_output_tokens` stops mid-structure, which the ending shows.
+pub fn response_shape(raw: &str) -> String {
+    let tail: String = raw
+        .trim_end()
+        .chars()
+        .rev()
+        .take(80)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{} characters, ends with {:?}", raw.chars().count(), tail)
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -375,6 +415,7 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 client: &reqwest::Client::new(),
                 spent: &spent,
+                rate: &crate::limits::RateControl::unlimited(),
             })
             .await
         })
@@ -387,5 +428,115 @@ mod tests {
         assert!(usage.reported, "the provider reported what it spent");
         assert_eq!((usage.input, usage.output), (Some(120), Some(30)));
         assert_eq!(usage.total(), 150);
+    }
+
+    /// Serves each canned response once, in order, and counts the requests.
+    async fn scripted_server(
+        responses: Vec<(u16, Option<&'static str>, &'static str)>,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            for (status, retry_after, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 8192];
+                let _ = socket.read(&mut request).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let extra = retry_after
+                    .map(|v| format!("retry-after: {v}\r\n"))
+                    .unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}connection: close\r\ncontent-length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (addr, hits)
+    }
+
+    fn rate(retries: u32) -> crate::limits::RateControl {
+        let mut rate = crate::limits::RateControl::new(
+            crate::limits::RateConfig {
+                max_retries: retries,
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        rate.backoff_base = Duration::from_millis(1);
+        rate
+    }
+
+    async fn call_once(
+        addr: std::net::SocketAddr,
+        rate: &crate::limits::RateControl,
+    ) -> Result<String> {
+        let spent = std::sync::Mutex::new(TokenUsage::default());
+        let provider = json!({"kind":"openai","base_url":format!("http://{addr}"),"api_key":"key"});
+        crate::network::with_private_mock(async {
+            complete(Call {
+                provider: &provider,
+                model: "m",
+                system: "s",
+                prompt: "p",
+                max_output_tokens: 16,
+                timeout: Duration::from_secs(5),
+                client: &reqwest::Client::new(),
+                spent: &spent,
+                rate,
+            })
+            .await
+        })
+        .await
+    }
+
+    const OK_BODY: &str = r#"{"choices":[{"message":{"content":"{}"}}]}"#;
+
+    #[tokio::test]
+    async fn a_429_is_retried_after_the_provider_asks_for_a_pause() {
+        let (addr, hits) = scripted_server(vec![
+            (429, Some("0"), r#"{"error":"slow down"}"#),
+            (200, None, OK_BODY),
+        ])
+        .await;
+        let rate = rate(2);
+        assert_eq!(call_once(addr, &rate).await.unwrap(), "{}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(rate.limiter.stats().0, 1, "the pause is counted as a delay");
+    }
+
+    #[tokio::test]
+    async fn retries_stop_at_the_configured_maximum_and_report_the_last_answer() {
+        let (addr, hits) = scripted_server(vec![
+            (503, None, r#"{"error":"down"}"#),
+            (503, None, r#"{"error":"down"}"#),
+            (503, None, r#"{"error":"down"}"#),
+        ])
+        .await;
+        let error = call_once(addr, &rate(2)).await.unwrap_err().to_string();
+        assert!(error.contains("503"), "{error}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn answers_that_retrying_cannot_change_fail_at_once() {
+        let (addr, hits) = scripted_server(vec![(401, None, r#"{"error":"bad key"}"#)]).await;
+        assert!(call_once(addr, &rate(5)).await.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_answer_cut_off_mid_object_is_described_by_its_length_and_ending() {
+        let shape = response_shape("{\"summary\":\"ok\",\"findings\":[{\"title\":\"a");
+        assert!(shape.contains("characters"), "{shape}");
+        assert!(shape.contains("title"), "{shape}");
     }
 }

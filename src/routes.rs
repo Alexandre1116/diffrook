@@ -67,6 +67,12 @@ pub fn router(state: AppState) -> Router {
             "/api/connections",
             get(list_connections).post(create_connection),
         )
+        .route(
+            "/api/rate-limits",
+            get(get_rate_limits)
+                .post(set_rate_limits)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/api/providers", get(list_providers).post(create_provider))
         .route(
             "/api/notification-providers",
@@ -210,6 +216,34 @@ async fn list_objects(s: &AppState, h: &HeaderMap, kind: &str) -> Response {
 }
 async fn list_connections(State(s): State<AppState>, h: HeaderMap) -> Response {
     list_objects(&s, &h, "connections").await
+}
+async fn get_rate_limits(State(s): State<AppState>, h: HeaderMap) -> Response {
+    if let Err(r) = guard(&s, &h, false).await {
+        return r;
+    }
+    let mut body = crate::limits::load(&s.db).await.json();
+    let (delayed, waited_ms) = s.limiter.stats();
+    body["delayed_requests"] = json!(delayed);
+    body["waited_seconds"] = json!(waited_ms / 1000);
+    Json(body).into_response()
+}
+async fn set_rate_limits(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(r) = guard(&s, &h, true).await {
+        return r;
+    }
+    let current = crate::limits::load(&s.db).await;
+    let config = match crate::limits::RateConfig::from_request(&body, current) {
+        Ok(config) => config,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
+    };
+    if let Err(e) = crate::limits::save(&s.db, config).await {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(config.json()).into_response()
 }
 async fn list_providers(State(s): State<AppState>, h: HeaderMap) -> Response {
     list_objects(&s, &h, "providers").await
@@ -1048,6 +1082,7 @@ async fn execute_run(
         client: s.client.clone(),
         usage: usage.clone(),
         organization_restriction: s.license.organization_repository_restriction(),
+        rate: crate::limits::RateControl::new(crate::limits::load(&s.db).await, s.limiter.clone()),
     };
     let future = crate::engine::execute(context);
     tokio::pin!(future);
@@ -1658,6 +1693,7 @@ async fn test_notification_provider(
         &p,
         "Diffrook test notification. This channel is configured correctly.",
         &s.client,
+        &crate::limits::RateControl::unlimited(),
     )
     .await
     {

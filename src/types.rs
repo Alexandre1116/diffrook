@@ -17,6 +17,7 @@ pub struct EngineContext {
     /// Set when the plan refuses organization-owned repositories; holds the
     /// explanation that follows the repository name in the run error.
     pub organization_restriction: Option<&'static str>,
+    pub rate: crate::limits::RateControl,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
