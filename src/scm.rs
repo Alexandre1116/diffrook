@@ -268,6 +268,13 @@ impl Scm {
     async fn json(&self, response: reqwest::Response) -> Result<Value> {
         let status = response.status();
         let body = crate::network::read_body(response, 32 * 1024 * 1024).await?;
+        if status.is_redirection() {
+            // The shared client never follows redirects, and a 301 on an API
+            // call almost always means the repository was renamed or moved.
+            bail!(
+                "SCM returned HTTP {status}: the repository was probably renamed or moved; update its name in Diffrook"
+            );
+        }
         if !status.is_success() {
             bail!("SCM returned HTTP {status}");
         }
