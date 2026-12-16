@@ -274,7 +274,14 @@ pub fn parse_json_object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T
     } else {
         trimmed
     };
-    serde_json::from_str(body).context("model returned invalid JSON")
+    // Keep the parser's position in the error, but never the model output,
+    // which may quote repository code.
+    serde_json::from_str(body).map_err(|e| {
+        anyhow!(
+            "model returned invalid JSON ({e}; {} chars received)",
+            body.chars().count()
+        )
+    })
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -304,6 +311,14 @@ mod tests {
         let value: Value = parse_json_object("```json\n{\"findings\":[]}\n```").unwrap();
         assert!(value["findings"].is_array());
         assert!(parse_json_object::<Value>("Here you go: {\"ok\":true}").is_err());
+    }
+    #[test]
+    fn invalid_json_error_reports_position_without_echoing_the_output() {
+        let err = parse_json_object::<Value>("{\"secret\": oops").unwrap_err();
+        let text = format!("{err}");
+        assert!(text.contains("model returned invalid JSON"));
+        assert!(text.contains("chars received"));
+        assert!(!text.contains("secret"));
     }
     #[test]
     fn token_usage_follows_each_provider_naming() {

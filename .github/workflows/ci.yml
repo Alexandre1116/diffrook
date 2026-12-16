@@ -39,7 +39,11 @@ jobs:
           # Review this scoped exception if cryptographic usage changes.
           # Both timing advisories affect private-key operations. Production OIDC
           # only verifies public signatures. See docs/security.md for the scope.
-          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387
+          # RUSTSEC-2026-0620 only affects the curve25519-dalek AVX-512 backend,
+          # which needs an explicit cfg or target-cpu=native. Diffrook builds
+          # with neither. The fix needs curve25519-dalek 5, which openidconnect
+          # does not allow yet. Drop this once it does.
+          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
       - run: docker build -t diffrook:test .
       - name: Scan runtime for HIGH and CRITICAL vulnerabilities
         run: |

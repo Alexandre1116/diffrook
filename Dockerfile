@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 RUN mkdir /runtime-data && chmod 700 /runtime-data && \
     cp "$(gcc -print-file-name=libgcc_s.so.1)" /libgcc_s.so.1
 
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:89815d620ac01d8de13cdaf04d19ed874447ca2296d4985b14b818f6e5e47854 AS runtime
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS runtime
 COPY --from=server --chown=10001:10001 /runtime-data /data
 COPY --from=server /diffrook /usr/local/bin/diffrook
 COPY --from=server /libgcc_s.so.1 /usr/local/lib/libgcc_s.so.1
