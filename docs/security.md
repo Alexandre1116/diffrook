@@ -103,3 +103,12 @@ with isolated mock services. These checks do not replace a production retest.
 Prompt-injection testing with a real repository and production model remains
 outside this review. TLS termination, IdP policy, network egress controls and
 backup operations remain installation responsibilities.
+
+## Accepted scanner findings
+
+`.trivyignore.yaml` lists runtime findings that have no fixed package and are not
+reachable in Diffrook. Each entry expires, so CI fails again until it is reviewed.
+
+- CVE-2026-146838 (glibc, CP1255 `wcrtomb` overflow): the image ships no locales
+  and Diffrook never calls the affected functions. Expires 2027-01-31; remove it
+  once Debian trixie ships a fixed `libc6` and the runtime digest is re-pinned.
