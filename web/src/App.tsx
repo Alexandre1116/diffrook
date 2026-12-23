@@ -32,6 +32,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Rewind,
   Search,
   Settings2,
   ShieldCheck,
@@ -44,6 +45,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import RewindPage from "./Rewind";
 
 type Page =
   | "overview"
@@ -52,6 +54,7 @@ type Page =
   | "providers"
   | "notifications"
   | "runs"
+  | "rewind"
   | "settings";
 type Obj = Record<string, any>;
 type Status = {
@@ -192,6 +195,7 @@ const nav: { id: Page; label: string; icon: any }[] = [
   { id: "providers", label: "AI providers", icon: Sparkles },
   { id: "notifications", label: "Notifications", icon: BellRing },
   { id: "runs", label: "Run history", icon: FileClock },
+  { id: "rewind", label: "Rewind", icon: Rewind },
 ];
 const date = (s?: string) =>
   s
@@ -637,6 +641,7 @@ function App() {
               {notice}
             </div>
           )}
+          {page === "rewind" && <RewindPage load={api} />}
           {page === "overview" && (
             <Overview
               data={data}
