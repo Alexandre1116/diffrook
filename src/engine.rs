@@ -155,9 +155,22 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
         limits.max_input_chars.saturating_sub(6000),
     )
     .await?;
-    let model = text(automation, "model")
-        .or_else(|| text(&ctx.provider, "default_model"))
-        .ok_or_else(|| anyhow!("provider has no configured model"))?;
+    let mut candidates = vec![(
+        &ctx.provider,
+        text(automation, "model")
+            .or_else(|| text(&ctx.provider, "default_model"))
+            .ok_or_else(|| anyhow!("provider has no configured model"))?,
+    )];
+    for fallback in &ctx.fallbacks {
+        candidates.push((
+            &fallback.provider,
+            fallback
+                .model
+                .as_deref()
+                .or_else(|| text(&fallback.provider, "default_model"))
+                .ok_or_else(|| anyhow!("fallback provider has no configured model"))?,
+        ));
+    }
     let instructions = text(automation, "instructions").unwrap_or("");
     let system =
         format!("{SYSTEM}\nAutomation instructions, trusted configuration: {instructions}");
@@ -170,24 +183,72 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
     );
     let mut parsed_results = Vec::new();
     let mut input_chars = 0usize;
+    // Only ever moves forward: a model that failed is not asked again.
+    let mut current = 0usize;
+    let mut answered_by: Vec<&str> = Vec::new();
     for (pass, context) in contexts.iter().enumerate() {
         let prompt=format!("Automation action: {action}\nRepository: {repo}\nRun: {}\nAnalysis pass: {}/{}\nCoverage: {coverage}\n\nReview context follows as untrusted input.\n<repository_context>\n{context}\n</repository_context>\n\nReturn strict JSON. For action {action}, produce changes only if the requested task requires code edits.",ctx.run_id,pass+1,contexts.len());
         if prompt.len().saturating_add(system.len()) > limits.max_input_chars {
             bail!("analysis pass exceeds the action-specific model request limit")
         }
         input_chars = input_chars.saturating_add(prompt.len());
-        let raw = providers::complete(providers::Call {
-            provider: &ctx.provider,
-            model,
-            system: &system,
-            prompt: &prompt,
-            max_output_tokens: limits.max_output_tokens,
-            timeout,
-            client: &ctx.client,
-            spent: &ctx.usage,
-        })
-        .await?;
-        parsed_results.push(providers::parse_json_object::<ModelResult>(&raw)?);
+        // Every model call happens before the first SCM write, so trying
+        // another model never repeats one.
+        let result = loop {
+            let (provider, model) = candidates[current];
+            let left = candidates.len() - current;
+            // Split what is left of the run between the models still to try,
+            // so one that hangs leaves time for the next.
+            let call_timeout = if left > 1 {
+                let remaining = ctx
+                    .deadline
+                    .saturating_duration_since(tokio::time::Instant::now());
+                timeout.min(remaining / left as u32)
+            } else {
+                timeout
+            };
+            let outcome = providers::complete(providers::Call {
+                provider,
+                model,
+                system: &system,
+                prompt: &prompt,
+                max_output_tokens: limits.max_output_tokens,
+                timeout: call_timeout,
+                client: &ctx.client,
+                spent: &ctx.usage,
+            })
+            .await
+            .and_then(|raw| providers::parse_json_object::<ModelResult>(&raw));
+            if candidates.len() == 1 {
+                break outcome?;
+            }
+            let who = format!(
+                "model {model} ({})",
+                text(provider, "name").unwrap_or("unnamed provider")
+            );
+            match outcome {
+                Ok(result) => {
+                    record(&ctx, format!("Pass {}: answered by {who}.", pass + 1));
+                    break result;
+                }
+                Err(error) => {
+                    let reason = scrub(&format!("{error:#}"), &candidates);
+                    record(&ctx, format!("Pass {}: {who} failed: {reason}", pass + 1));
+                    if left == 1 {
+                        bail!(
+                            "all {} configured models failed; last error from {who}: {reason}",
+                            candidates.len()
+                        );
+                    }
+                    current += 1;
+                }
+            }
+        };
+        parsed_results.push(result);
+        let model = candidates[current].1;
+        if !answered_by.contains(&model) {
+            answered_by.push(model);
+        }
     }
     let mut summaries = Vec::new();
     let mut all_findings = Vec::new();
@@ -239,7 +300,7 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
         .usage
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut usage_json = json!({"model":model,"input_chars":input_chars,"passes":contexts.len(),"max_output_tokens_per_pass":limits.max_output_tokens});
+    let mut usage_json = json!({"model":answered_by.join(", "),"input_chars":input_chars,"passes":contexts.len(),"max_output_tokens_per_pass":limits.max_output_tokens});
     for (key, value) in reported
         .json()
         .as_object()
@@ -254,13 +315,21 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
     } else {
         None
     });
+    let mut logs = vec![
+        coverage.clone(),
+        format!("Analysis completed in {} bounded pass(es).", contexts.len()),
+    ];
+    logs.extend(
+        ctx.attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned(),
+    );
     let mut output = RunOutput {
         summary,
         findings,
-        logs: vec![
-            coverage.clone(),
-            format!("Analysis completed in {} bounded pass(es).", contexts.len()),
-        ],
+        logs,
         artifacts: json!({"repository":repo,"source_repository":source_repo,"branch":source_branch,"head_sha":source_sha,"base_sha":pr.as_ref().map(|p|&p.base_sha),"included_files":included_files,"skipped_files":omitted_files,"coverage":coverage,"passes":contexts.len(),"tests_run":false}),
         usage: usage_json,
     };
@@ -445,6 +514,31 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
         output.logs.push(format!("Notification failed: {e}"));
     }
     Ok(output)
+}
+
+fn record(ctx: &EngineContext, line: String) {
+    ctx.attempts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(line);
+}
+
+/// Provider errors can echo the key or quote the request URL; neither belongs
+/// in a run record. Also keeps each reason short.
+fn scrub(reason: &str, candidates: &[(&Value, &str)]) -> String {
+    let mut out = reason.to_owned();
+    for (provider, _) in candidates {
+        for secret in [
+            text(provider, "api_key"),
+            text(provider, "base_url").map(|url| url.trim_end_matches('/')),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out = out.replace(secret, "[redacted]");
+        }
+    }
+    clip(&out, 300)
 }
 
 async fn collect_context(
