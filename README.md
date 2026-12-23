@@ -81,6 +81,14 @@ The automation's timeout covers all attempts. While there is still a model to fa
 
 Each automation has its own model. Models must follow structured-output instructions for findings and file changes. Provider compatibility and review quality depend on the configured model. The application never treats model output as permission to enable a write action.
 
+## Rewind
+
+**Rewind** in the sidebar turns a year of runs into a set of story cards: pull
+requests reviewed, findings by severity, the files and repositories that came up
+most, your busiest day and longest streak. Everything is computed on your instance
+from stored runs, in your browser's timezone. The last card can be saved as a PNG;
+the image carries totals only, never repository or file names.
+
 ## Reviews and fixes
 
 Reviews use the repository tree and file contents to inspect changes in context. Runs record coverage and skipped content when configured limits are reached. A completed review is not proof that a merge is safe.
