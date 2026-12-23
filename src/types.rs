@@ -11,11 +11,8 @@ pub struct EngineContext {
     pub trigger: Value,
     /// Models tried in order when the primary one fails.
     pub fallbacks: Vec<Fallback>,
-    /// When the run's overall timeout expires.
-    pub deadline: tokio::time::Instant,
-    /// Which model answered each pass and why earlier ones failed. Shared like
-    /// `usage`, so the record survives a run that fails or times out later.
-    pub attempts: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Rate limits, the run's deadline and what it recorded along the way.
+    pub control: Arc<crate::limits::RunControl>,
     pub client: reqwest::Client,
     /// Tokens the providers reported while this run was in flight. Sharing the
     /// cell keeps spend from failed runs billable in the overview, where the

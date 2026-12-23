@@ -192,48 +192,110 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
             bail!("analysis pass exceeds the action-specific model request limit")
         }
         input_chars = input_chars.saturating_add(prompt.len());
-        // Every model call happens before the first SCM write, so trying
-        // another model never repeats one.
+        // Every model call happens before the first SCM write, so retrying,
+        // trying another model or queueing the run again never repeats one.
         let result = loop {
             let (provider, model) = candidates[current];
             let left = candidates.len() - current;
-            // Split what is left of the run between the models still to try,
-            // so one that hangs leaves time for the next.
-            let call_timeout = if left > 1 {
-                let remaining = ctx
-                    .deadline
-                    .saturating_duration_since(tokio::time::Instant::now());
-                timeout.min(remaining / left as u32)
-            } else {
-                timeout
-            };
-            let outcome = providers::complete(providers::Call {
-                provider,
-                model,
-                system: &system,
-                prompt: &prompt,
-                max_output_tokens: limits.max_output_tokens,
-                timeout: call_timeout,
-                client: &ctx.client,
-                spent: &ctx.usage,
-            })
-            .await
-            .and_then(|raw| providers::parse_json_object::<ModelResult>(&raw));
-            if candidates.len() == 1 {
-                break outcome?;
-            }
             let who = format!(
                 "model {model} ({})",
                 text(provider, "name").unwrap_or("unnamed provider")
             );
+            let rpm = ctx
+                .control
+                .limits
+                .provider(text(provider, "id").unwrap_or(""))
+                .requests_per_minute;
+            let throttle_key = format!("p:{}", text(provider, "id").unwrap_or(""));
+            let mut retry = 0;
+            let outcome = loop {
+                ctx.control
+                    .throttle
+                    .acquire(&throttle_key, rpm, &ctx.control)
+                    .await;
+                // Split what is left of the run between the models still to
+                // try, so one that hangs leaves time for the next.
+                let call_timeout = if left > 1 {
+                    timeout.min(ctx.control.remaining() / left as u32)
+                } else {
+                    timeout
+                };
+                let outcome = providers::complete(providers::Call {
+                    provider,
+                    model,
+                    system: &system,
+                    prompt: &prompt,
+                    max_output_tokens: limits.max_output_tokens,
+                    timeout: call_timeout,
+                    client: &ctx.client,
+                    spent: &ctx.usage,
+                })
+                .await;
+                let Some(error) = outcome
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<providers::ProviderError>())
+                    .filter(|e| e.retryable() && retry < ctx.control.limits.max_retries)
+                else {
+                    break outcome;
+                };
+                let wait = error
+                    .retry_after
+                    .unwrap_or_else(|| Duration::from_secs(1 << retry.min(6)));
+                // Keep part of this model's share for the retried call itself.
+                let share = ctx.control.remaining() / left as u32;
+                let reserve = (share / 4).min(Duration::from_secs(30));
+                if wait >= share - reserve {
+                    // With no other model to try, give the run back to the
+                    // queue instead of failing it on a rate limit.
+                    if left == 1
+                        && ctx.control.requeues < ctx.control.limits.max_retries
+                        && wait <= crate::limits::MAX_REQUEUE_WAIT
+                    {
+                        ctx.control.count_delayed();
+                        ctx.control.record(format!(
+                            "Pass {}: {who} returned HTTP {}; run queued again for {}s.",
+                            pass + 1,
+                            error.status.as_u16(),
+                            wait.as_secs()
+                        ));
+                        return Err(crate::limits::Requeue { wait }.into());
+                    }
+                    break outcome;
+                }
+                retry += 1;
+                ctx.control.count_delayed();
+                ctx.control.record(format!(
+                    "Pass {}: {who} returned HTTP {}; retry {retry} in {}s.",
+                    pass + 1,
+                    error.status.as_u16(),
+                    wait.as_secs()
+                ));
+                tokio::time::sleep(wait).await;
+            };
+            let outcome = outcome.and_then(|raw| {
+                providers::parse_json_object::<ModelResult>(&raw).inspect_err(|_| {
+                    if ctx.control.limits.keep_invalid_responses {
+                        ctx.control.keep_invalid_response(format!(
+                            "{who}:\n{}",
+                            crate::limits::mask_response(&raw)
+                        ));
+                    }
+                })
+            });
+            if candidates.len() == 1 {
+                break outcome?;
+            }
             match outcome {
                 Ok(result) => {
-                    record(&ctx, format!("Pass {}: answered by {who}.", pass + 1));
+                    ctx.control
+                        .record(format!("Pass {}: answered by {who}.", pass + 1));
                     break result;
                 }
                 Err(error) => {
                     let reason = scrub(&format!("{error:#}"), &candidates);
-                    record(&ctx, format!("Pass {}: {who} failed: {reason}", pass + 1));
+                    ctx.control
+                        .record(format!("Pass {}: {who} failed: {reason}", pass + 1));
                     if left == 1 {
                         bail!(
                             "all {} configured models failed; last error from {who}: {reason}",
@@ -319,13 +381,7 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
         coverage.clone(),
         format!("Analysis completed in {} bounded pass(es).", contexts.len()),
     ];
-    logs.extend(
-        ctx.attempts
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .cloned(),
-    );
+    logs.extend(ctx.control.attempts());
     let mut output = RunOutput {
         summary,
         findings,
@@ -514,13 +570,6 @@ pub async fn execute(ctx: EngineContext) -> Result<RunOutput> {
         output.logs.push(format!("Notification failed: {e}"));
     }
     Ok(output)
-}
-
-fn record(ctx: &EngineContext, line: String) {
-    ctx.attempts
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(line);
 }
 
 /// Provider errors can echo the key or quote the request URL; neither belongs
@@ -881,6 +930,13 @@ async fn publish_notifications(
                     .await
                 }
                 "discord" | "slack" | "teams" | "webhook" => {
+                    if let Some(id) = text(n, "provider_id") {
+                        let rpm = ctx.control.limits.notification_rpm(id);
+                        ctx.control
+                            .throttle
+                            .acquire(&format!("n:{id}"), rpm, &ctx.control)
+                            .await;
+                    }
                     crate::notifications::send(n, &message, &ctx.client).await
                 }
                 _ => Ok(()),
