@@ -147,6 +147,7 @@ pub fn summarize(
         "months": months,
         "busiest_day": busiest,
         "peak_hour": peak_hour,
+        "hours": hours,
         "active_days": days.len(),
         "longest_streak": longest_streak(&days.keys().copied().collect()),
     })
@@ -202,6 +203,9 @@ mod tests {
         assert_eq!(r["longest_streak"], 2);
         assert_eq!(r["active_days"], 3);
         assert_eq!(r["peak_hour"], 10);
+        let hours: Vec<_> = r["hours"].as_array().unwrap().iter().collect();
+        assert_eq!(hours.len(), 24);
+        assert_eq!((hours[9], hours[10]), (&json!(1), &json!(2)));
         assert_eq!(r["busiest_day"]["date"], "2026-03-01");
     }
 
