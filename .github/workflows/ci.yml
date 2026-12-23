@@ -48,8 +48,9 @@ jobs:
       - name: Scan runtime for HIGH and CRITICAL vulnerabilities
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/.trivyignore.yaml:/.trivyignore.yaml:ro" \
             aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c \
-            image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 diffrook:test
+            image --scanners vuln --severity HIGH,CRITICAL --ignorefile /.trivyignore.yaml --exit-code 1 diffrook:test
       - name: Container integration smoke test
         run: |
           docker run -d --name diffrook-smoke -p 127.0.0.1:18080:8080 \
