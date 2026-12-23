@@ -1,0 +1,25 @@
+.rewind { max-width: 480px; margin: 0 auto; display: grid; gap: 14px; border-radius: 18px; }
+.rewind-year { padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
+.rewind-progress { display: flex; gap: 5px; }
+.rewind-progress button { flex: 1; height: 5px; padding: 0; border: 0; border-radius: 3px; background: var(--line); }
+.rewind-progress button.seen { background: #6ea0ff; }
+.rewind-card { min-height: 560px; padding: 38px 32px; border-radius: 18px; color: #fff; display: flex; flex-direction: column; gap: 18px; overflow: hidden; animation: rewind-in 0.35s ease-out; background: linear-gradient(155deg, #2f69e8, #111827); }
+.rewind-volume { background: linear-gradient(155deg, #0f9d8a, #0b2b33); }
+.rewind-findings { background: linear-gradient(155deg, #d9485f, #2a0f2e); }
+.rewind-repos { background: linear-gradient(155deg, #7c4ddb, #141238); }
+.rewind-files { background: linear-gradient(155deg, #c76a15, #2b1608); }
+.rewind-rhythm { background: linear-gradient(155deg, #3b4fc4, #0a0f24); }
+.rewind-engine { background: linear-gradient(155deg, #23834a, #0b2015); }
+.rewind-card > span { font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.85; }
+.rewind-card > strong { font-size: 82px; line-height: 1; overflow-wrap: anywhere; }
+.rewind-card > strong.long { font-size: 40px; }
+.rewind-card > p { margin: 0; font-size: 18px; line-height: 1.5; color: #fff; }
+.rewind-rank { margin: auto 0 0; padding: 0; list-style: none; }
+.rewind-rank li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid #ffffff33; text-transform: none; }
+.rewind-rank span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rewind-months { margin-top: auto; height: 170px; display: flex; gap: 7px; }
+.rewind-months div { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; }
+.rewind-months i { width: 100%; min-height: 2px; max-height: calc(100% - 20px); border-radius: 3px; background: #fff; }
+.rewind-controls { display: flex; justify-content: space-between; }
+@keyframes rewind-in { from { opacity: 0; transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) { .rewind-card { animation: none; } }
