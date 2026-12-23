@@ -7,6 +7,7 @@ pub mod licensing;
 pub mod network;
 pub mod notifications;
 pub mod providers;
+pub mod rewind;
 pub mod routes;
 pub mod scheduler;
 pub mod scm;

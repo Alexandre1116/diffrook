@@ -37,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/oidc/start", get(crate::sso::start))
         .route("/api/auth/oidc/callback", get(crate::sso::callback))
         .route("/api/dashboard", get(dashboard))
+        .route("/api/rewind", get(rewind))
         .route("/api/license", get(license_status))
         .route(
             "/api/license/beta-plan",
@@ -1234,6 +1235,49 @@ async fn dashboard(State(s): State<AppState>, h: HeaderMap) -> Response {
     );
     body["recent_runs"] = json!(recent);
     Json(body).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct RewindQuery {
+    year: Option<i32>,
+    timezone: Option<String>,
+}
+
+async fn rewind(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<RewindQuery>,
+) -> Response {
+    use chrono::Datelike;
+    if let Err(r) = guard(&s, &h, false).await {
+        return r;
+    }
+    let zone: chrono_tz::Tz = match query.timezone.as_deref().unwrap_or("UTC").parse() {
+        Ok(zone) => zone,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "Unknown timezone"),
+    };
+    let year = query
+        .year
+        .unwrap_or_else(|| chrono::Utc::now().with_timezone(&zone).year());
+    let runs: Vec<Value> = match sqlx::query_scalar::<_, String>("SELECT body FROM runs")
+        .fetch_all(&s.db)
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|b| serde_json::from_str(b).ok())
+            .collect(),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    Json(crate::rewind::summarize(
+        &runs,
+        year,
+        zone,
+        run_moment,
+        pull_request_key,
+        run_tokens,
+    ))
+    .into_response()
 }
 
 /// The status the queue writes when a run finishes cleanly. Metrics and the

@@ -1,0 +1,128 @@
+.rewind { container-type: inline-size; width: 100%; max-width: 480px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; border-radius: 10px; }
+.rewind:focus-visible { outline: 3px solid #fff3dc; outline-offset: 8px; }
+.rewind-year { padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
+.rewind-progress { display: flex; gap: 5px; }
+.rewind-progress button { flex: 1; height: 24px; padding: 9px 0; border: 0; background: var(--line) content-box; }
+.rewind-progress button.seen { background-color: #fff3dc; }
+.rewind-controls { display: flex; justify-content: space-between; }
+.rewind-controls .btn { min-height: 44px; min-width: 104px; justify-content: center; }
+
+/* Shared card frame: every card then brings its own colour, type and graphic. */
+.rewind-card { position: relative; isolation: isolate; min-height: 640px; padding: 28px; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; font-family: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+.rewind-card h2, .rewind-card h3, .rewind-card p, .rewind-card ol, .rewind-card ul, .rewind-card dl, .rewind-card dd { margin: 0; padding: 0; list-style: none; color: inherit; }
+.rewind-card h2 { font: inherit; font-size: 19px; line-height: 1.2; font-weight: 800; letter-spacing: -0.01em; }
+.rewind-card h3 { font: inherit; font-size: 14px; font-weight: 800; }
+.rewind-card p { font-size: 18px; line-height: 1.35; font-weight: 600; text-wrap: pretty; }
+.rewind-card svg { display: block; }
+.rewind-number { width: 100%; height: auto; max-height: 150px; margin: 22px 0 16px; }
+.rewind-name { font-weight: 900; line-height: 0.98; letter-spacing: -0.045em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-bottom: 0.12em; }
+
+.rewind-intro { background: #ff4a1c; color: #1a0800; }
+.rewind-year-art { flex: 1; display: grid; align-content: center; gap: 14px; margin: 20px 0; }
+.rewind-year-art svg { width: 100%; height: 218px; }
+.rewind-intro p { font-size: 21px; font-weight: 700; }
+
+.rewind-volume { background: #d2ff3c; color: #141a00; padding-bottom: 0; }
+.rewind-skyline { margin: auto -28px 0; padding: 0 14px; height: 290px; display: flex; gap: 5px; background: linear-gradient(#141a00, #141a00) bottom / 100% 36px no-repeat; }
+.rewind-skyline > div { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: center; }
+.rewind-skyline span { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.rewind-skyline b { height: 20px; font-size: 13px; line-height: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.rewind-skyline i { flex: none; min-height: 12px; background: #141a00; transform-origin: bottom; clip-path: polygon(0 0, 22% 0, 22% 7px, 39% 7px, 39% 0, 61% 0, 61% 7px, 78% 7px, 78% 0, 100% 0, 100% 100%, 0 100%); }
+.rewind-skyline .peak i { background: #ff2e7e; }
+.rewind-skyline .none b { opacity: 0.65; }
+.rewind-skyline small { height: 36px; font-size: 13px; line-height: 36px; font-weight: 800; color: #d2ff3c; }
+
+.rewind-findings { background: #ffa9cf; color: #1d0613; }
+.rewind-eye { width: calc(100% + 32px); height: auto; margin: 30px -16px 26px; }
+.rewind-card .rewind-loud { font-size: 12cqi; line-height: 1; font-weight: 900; letter-spacing: -0.05em; margin-bottom: 10px; }
+.rewind-card .rewind-severities { margin-top: auto; display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.rewind-severities li { font-size: 13px; font-weight: 600; }
+.rewind-severities i { display: block; height: 14px; margin-bottom: 8px; }
+.rewind-severities b { display: block; font-size: 24px; line-height: 1.1; font-weight: 900; letter-spacing: -0.03em; }
+
+.rewind-repos { background: #2438ff; color: #fff; }
+.rewind-repos .rewind-name { margin: 24px 0 22px; }
+.rewind-tally { display: flex; align-items: center; gap: 18px; }
+.rewind-tally svg { flex: none; width: auto; height: 84px; max-width: 55%; color: #d2ff3c; }
+.rewind-card .rewind-bands { flex: 1; max-height: 340px; margin: auto -40px -44px; padding-top: 44px; display: flex; flex-direction: column; transform: rotate(-5deg); }
+.rewind-bands li { flex: 1 0 50px; line-height: 1.15; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 68px 0 66px; font-size: 18px; font-weight: 800; color: #0a0f3d; --band: #7d8aff; background: var(--band); box-shadow: 0 60px var(--band); }
+.rewind-bands li:nth-child(2) { --band: #a5afff; }
+.rewind-bands li:nth-child(3) { --band: #cdd3ff; }
+.rewind-bands li:nth-child(4) { --band: #f2f3ff; }
+.rewind-bands li:last-child { padding-bottom: 44px; flex-basis: 102px; }
+.rewind-bands small { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.rewind-bands span, .rewind-models span, .rewind-lineup b:first-child, .rewind-lineup span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rewind-bands b { font-size: 24px; font-weight: 900; }
+
+.rewind-rook { width: 78%; height: auto; margin: auto auto -28px; }
+
+.rewind-files { color: #1c1300; background: #ffc21a repeating-linear-gradient(#e0a300 0 2px, #ffc21a 2px 40px) 0 70px / 100% 282px no-repeat; }
+.rewind-files h2, .rewind-files h3 { align-self: flex-start; }
+.rewind-suspect { width: 215px; height: 204px; margin: 26px auto 0; }
+.rewind-placard { position: relative; margin: -14px 0 20px; padding: 16px 20px 18px; text-align: center; background: #1c1300; color: #fff; transform: rotate(-2deg); }
+.rewind-placard strong { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-weight: 900; line-height: 1.08; letter-spacing: -0.04em; padding: 0 0.12em 0.14em; }
+.rewind-placard span { display: block; margin-top: 3px; font-size: 16px; font-weight: 700; color: #ffc21a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rewind-files h3 { margin-top: auto; }
+.rewind-card .rewind-lineup { margin: 8px -28px -28px; padding: 8px 28px 16px; background: #fffaf0; }
+.rewind-lineup li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 6px 0; font-size: 15px; }
+.rewind-lineup b { font-weight: 800; }
+.rewind-lineup span { font-size: 13px; }
+
+.rewind-rhythm { background: #2a1040; color: #fff; }
+.rewind-dial { width: 100%; height: 276px; margin: 8px 0 14px; }
+.rewind-persona { font-size: 11.5cqi; line-height: 1; font-weight: 900; letter-spacing: -0.05em; color: #ffd84d; margin-bottom: 10px; }
+.rewind-card .rewind-facts { margin: auto -28px -28px; display: grid; grid-template-columns: 1fr 1fr; background: #ff6a3d; color: #2a1040; }
+.rewind-rhythm p { margin-bottom: 22px; }
+.rewind-facts div { padding: 16px 12px 18px 28px; }
+.rewind-facts dt { font-size: 14px; font-weight: 700; }
+.rewind-facts dd { font-size: 15px; font-weight: 700; }
+.rewind-facts dt + dd { font-size: 23px; line-height: 1.2; font-weight: 900; letter-spacing: -0.03em; }
+.rewind-facts .rewind-chain { display: grid; grid-template-columns: repeat(7, 10px); gap: 3px; margin-top: 6px; }
+.rewind-chain i { width: 10px; height: 10px; border-radius: 50%; background: #2a1040; }
+
+.rewind-engine { background: #04241b; color: #eafff5; }
+.rewind-tokens { margin: auto 0; padding: 18px 0; display: grid; grid-template-columns: repeat(20, 1fr); gap: 5px; }
+.rewind-tokens i { aspect-ratio: 1; border-radius: 50%; }
+.rewind-models { font-size: 15px; font-weight: 600; }
+.rewind-models li { display: flex; align-items: center; gap: 10px; padding-top: 7px; }
+.rewind-models i { flex: none; width: 12px; height: 12px; border-radius: 50%; }
+.rewind-models b { margin-left: auto; font-weight: 900; }
+
+.rewind-summary { padding: 0; background: #0d0b12; color: #fff3dc; }
+.rewind-poster { width: 100%; height: auto; }
+.rewind-card.rewind-summary p { margin: auto 0; padding: 10px 26px 14px; font-size: 15px; }
+
+@media (max-width: 480px) {
+  .rewind-card { padding: 22px; min-height: 600px; }
+  .rewind-volume { padding-bottom: 0; }
+  .rewind-summary { min-height: 0; }
+  .rewind-year-art svg { height: 196px; }
+  .rewind-skyline { margin-inline: -22px; padding: 0 8px; gap: 3px; }
+  .rewind-skyline b { font-size: 12px; }
+  .rewind-card .rewind-lineup { margin: 8px -22px -22px; padding-inline: 22px; }
+  .rewind-card .rewind-facts { margin: auto -22px -22px; }
+  .rewind-facts div { padding-left: 22px; }
+  .rewind-facts dt + dd { font-size: 19px; }
+  .rewind-severities li { font-size: 12px; }
+  .rewind-dial { height: 260px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rewind-card { animation: rewind-in 0.4s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .rewind-stroke { animation: rewind-draw 0.9s cubic-bezier(0.3, 0, 0.1, 1) backwards; }
+  .rewind-skyline i { animation: rewind-rise 0.5s cubic-bezier(0.2, 0.9, 0.2, 1) backwards; }
+  .rewind-eye { animation: rewind-open 0.6s 0.1s cubic-bezier(0.3, 0, 0.1, 1) backwards; }
+  .rewind-bands li { animation: rewind-slide 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+  .rewind-suspect { animation: rewind-pop 0.6s cubic-bezier(0.2, 0.9, 0.2, 1) backwards; }
+  .rewind-pupils { animation: rewind-glance 1.6s 0.5s ease-in-out backwards; }
+  .rewind-tokens i { animation: rewind-token 0.35s backwards; }
+}
+@keyframes rewind-in { from { opacity: 0; transform: translateX(24px); } }
+/* The dash exists only while drawing: left on, its ends show as a seam in closed shapes. */
+@keyframes rewind-draw { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
+@keyframes rewind-rise { from { transform: scaleY(0); } }
+@keyframes rewind-open { from { transform: scaleY(0.04); } }
+@keyframes rewind-slide { from { transform: translateX(-100%); } }
+@keyframes rewind-pop { from { transform: translateY(70%); } }
+@keyframes rewind-glance { 0%, 35% { transform: translateX(-18px); } 60%, 100% { transform: none; } }
+@keyframes rewind-token { from { transform: scale(0); } }
