@@ -3582,10 +3582,10 @@ function RunDetail({ run, close }: { run: Obj; close: () => void }) {
           </b>
         </div>
       </div>
-      {(run.delayed_requests > 0 || run.not_before) && (
+      {(run.delayed_requests > 0 || (run.status === "queued" && run.not_before)) && (
         <p className="empty-inline">
           {run.delayed_requests || 0} request(s) delayed by rate limits.
-          {run.not_before && ` Waiting until ${date(run.not_before)}.`}
+          {run.status === "queued" && run.not_before && ` Waiting until ${date(run.not_before)}.`}
         </p>
       )}
       {run.invalid_responses?.length > 0 && (
