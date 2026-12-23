@@ -526,7 +526,6 @@ function slidesFor(r: Recap, poster: Ref<SVGSVGElement>): Slide[] {
       body: (
         <>
           <Poster recap={r} ref={poster} />
-          <p>Safe to share: totals only, no repository or file names.</p>
         </>
       ),
     },

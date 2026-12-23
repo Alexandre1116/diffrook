@@ -90,7 +90,6 @@
 
 .rewind-summary { padding: 0; background: #0d0b12; color: #fff3dc; }
 .rewind-poster { width: 100%; height: auto; }
-.rewind-card.rewind-summary p { margin: auto 0; padding: 10px 26px 14px; font-size: 15px; }
 
 @media (max-width: 480px) {
   .rewind-card { padding: 22px; min-height: 600px; }
