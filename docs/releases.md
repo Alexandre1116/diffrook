@@ -1,5 +1,29 @@
 # Official releases and upgrades
 
+## 1.0.2
+
+Security-only patch release. No features, app behaviour changes or database
+migration.
+
+- Vite 8.3.7 (from 8.3.5) fixes CVE-2026-140097, a critical remote code execution
+  in network-exposed Vite development servers. Diffrook packages and containers
+  serve prebuilt files and never run that server. Anyone running `npm run dev`
+  from source is affected, because that script listens on all interfaces.
+- CVE-2026-146838 (glibc) has no fixed Debian package yet. It is recorded as an
+  accepted scanner finding until 2027-01-31, because Diffrook does not reach the
+  affected code. See [accepted scanner findings](security.md#accepted-scanner-findings).
+
+Back up the stopped data volume before upgrading. Existing licences, data and
+plan limits remain unchanged.
+
+```sh
+git fetch --tags
+git checkout v1.0.2
+docker compose up --build -d
+```
+
+Linux x86-64 and ARM64 packages are validated by CI before publication.
+
 ## 1.0.1
 
 - Public terms of use and privacy policy, bundled with the app and available
