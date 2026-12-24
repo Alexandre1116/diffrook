@@ -1,5 +1,53 @@
 # Official releases and upgrades
 
+## 1.1.0
+
+- Diffrook Rewind, a yearly recap of what your automations did, with story cards
+  and a shareable image that carries totals only.
+- Fallback models. An automation can list other models to try, in order, when the
+  primary one fails. Fallback providers receive the same repository content as the
+  primary.
+- Rate limits and retries for AI providers and notification services, set under
+  Settings, Rate limits.
+
+Retries are off by default, so a provider 429 still fails a run until you enable
+them. Retries and re-queued runs can add token cost. With fallbacks configured the
+primary model only gets its share of the run timeout, so raise the timeout if it
+is slow. Notification URLs saved directly on an automation are not rate limited.
+Some error messages for malformed provider answers have changed.
+
+Back up the stopped data volume before upgrading.
+
+```sh
+git fetch --tags
+git checkout v1.1.0
+docker compose up --build -d
+```
+
+## 1.0.2
+
+Security-only patch release. No features, app behaviour changes or database
+migration.
+
+- Vite 8.3.7 (from 8.3.5) fixes CVE-2026-140097, a critical remote code execution
+  in network-exposed Vite development servers. Diffrook packages and containers
+  serve prebuilt files and never run that server. Anyone running `npm run dev`
+  from source is affected, because that script listens on all interfaces.
+- CVE-2026-146838 (glibc) has no fixed Debian package yet. It is recorded as an
+  accepted scanner finding until 2027-01-31, because Diffrook does not reach the
+  affected code. See [accepted scanner findings](security.md#accepted-scanner-findings).
+
+Back up the stopped data volume before upgrading. Existing licences, data and
+plan limits remain unchanged.
+
+```sh
+git fetch --tags
+git checkout v1.0.2
+docker compose up --build -d
+```
+
+Linux x86-64 and ARM64 packages are validated by CI before publication.
+
 ## 1.0.1
 
 - Public terms of use and privacy policy, bundled with the app and available
