@@ -127,6 +127,40 @@ pub struct Call<'a> {
     pub spent: &'a std::sync::Mutex<TokenUsage>,
 }
 
+/// A provider's HTTP error, with what is needed to decide on a retry.
+#[derive(Debug)]
+pub struct ProviderError {
+    pub status: reqwest::StatusCode,
+    pub retry_after: Option<Duration>,
+    detail: String,
+}
+
+impl ProviderError {
+    pub fn retryable(&self) -> bool {
+        self.status == reqwest::StatusCode::TOO_MANY_REQUESTS || self.status.is_server_error()
+    }
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "provider returned HTTP {}: {}", self.status, self.detail)
+    }
+}
+impl std::error::Error for ProviderError {}
+
+/// `Retry-After` is either a number of seconds or an HTTP date.
+fn retry_after(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.trim().parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value.trim()).ok()?;
+    Some(
+        (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
+}
+
 /// Runs one model call and records what it cost as soon as the provider
 /// answers, before any check on the response body. A gateway that bills for a
 /// call and returns an empty or error body still gets its tokens counted.
@@ -198,25 +232,41 @@ pub async fn complete(request: Call<'_>) -> Result<String> {
     };
     let response = request.send_safe().await.context("sending model request")?;
     let status = response.status();
+    let wait = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(retry_after);
     let bytes = crate::network::read_body(response, 8 * 1024 * 1024).await?;
-    let body: Value = serde_json::from_slice(&bytes).context("decoding model response")?;
+    // Error pages from gateways are often not JSON; keep the status for them.
+    let body = serde_json::from_slice::<Value>(&bytes);
     // Count the call before checking the body: providers bill what they
     // generate, and a gateway that answers badly may already have spent it.
-    let tokens = usage_for(kind, &body);
-    if tokens.reported {
-        spent
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .add(tokens);
+    if let Ok(body) = &body {
+        let tokens = usage_for(kind, body);
+        if tokens.reported {
+            spent
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .add(tokens);
+        }
     }
     if !status.is_success() {
-        bail!(
-            "provider returned HTTP {status}: {}",
-            body.get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("request rejected")
-        );
+        let detail = body
+            .as_ref()
+            .ok()
+            .and_then(|b| b.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("request rejected")
+            .to_owned();
+        return Err(ProviderError {
+            status,
+            retry_after: wait,
+            detail,
+        }
+        .into());
     }
+    let body = body.context("decoding model response")?;
     let content = match kind {
         "openai" => body
             .pointer("/choices/0/message/content")
@@ -277,6 +327,16 @@ pub fn parse_json_object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T
     // Keep the parser's position in the error, but never the model output,
     // which may quote repository code.
     serde_json::from_str(body).map_err(|e| {
+        // Type and field errors quote the output; report only where they are.
+        let e = if e.is_data() {
+            format!(
+                "unexpected structure at line {} column {}",
+                e.line(),
+                e.column()
+            )
+        } else {
+            e.to_string()
+        };
         anyhow!(
             "model returned invalid JSON ({e}; {} chars received)",
             body.chars().count()
@@ -301,6 +361,18 @@ fn trim_slash(s: &str) -> &str {
 mod tests {
     use super::*;
     #[test]
+    fn retry_after_accepts_seconds_and_dates() {
+        assert_eq!(retry_after("7"), Some(Duration::from_secs(7)));
+        assert_eq!(
+            retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some(Duration::ZERO)
+        );
+        let later = (chrono::Utc::now() + chrono::Duration::seconds(90)).to_rfc2822();
+        assert!(retry_after(&later).unwrap() > Duration::from_secs(80));
+        assert_eq!(retry_after("soon"), None);
+    }
+
+    #[test]
     fn output_limits_are_action_scoped_and_bounded() {
         assert_eq!(limits_for("audit", 99_000).max_output_tokens, 8_000);
         assert_eq!(limits_for("review", 1).max_output_tokens, 256);
@@ -319,6 +391,8 @@ mod tests {
         assert!(text.contains("model returned invalid JSON"));
         assert!(text.contains("chars received"));
         assert!(!text.contains("secret"));
+        let typed = parse_json_object::<Vec<u32>>("[\"secret\"]").unwrap_err();
+        assert!(!typed.to_string().contains("secret"), "{typed}");
     }
     #[test]
     fn token_usage_follows_each_provider_naming() {

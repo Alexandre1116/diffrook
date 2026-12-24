@@ -2113,6 +2113,7 @@ function SettingsPage({
         </div>
       </div>
       <div className="settings-grid">
+        <RateLimitsPanel providers={data.providers} notificationProviders={data.notificationProviders} notice={notice} />
         {data.license && <section className="panel-card setting-panel wide-setting">
           <div className="setting-icon"><KeyRound size={19} /></div>
           <div>
@@ -2357,6 +2358,93 @@ function SettingsPage({
       </div>
       {data.catalog && data.license && <Plans catalog={data.catalog} edition={data.license.edition} installationId={data.license.installation_id} notice={notice} selectBetaPlan={data.license.can_select_beta_plan ? async edition => { await api("/license/beta-plan", "POST", { edition }); await reload(); } : undefined} />}
     </>
+  );
+}
+
+function RateLimitsPanel({
+  providers,
+  notificationProviders,
+  notice,
+}: {
+  providers: Obj[];
+  notificationProviders: Obj[];
+  notice: (s: string) => void;
+}) {
+  const [limits, setLimits] = useState<Obj | null>(null),
+    [delayed, setDelayed] = useState(0),
+    [err, setErr] = useState("");
+  useEffect(() => {
+    api<Obj>("/rate-limits")
+      .then((r) => {
+        setLimits(r.limits);
+        setDelayed(r.delayed_requests);
+      })
+      .catch((e) => setErr((e as Error).message));
+  }, []);
+  const set = (k: string, value: any) => setLimits((old) => ({ ...old, [k]: value }));
+  const setFor = (kind: string, id: string, k: string, value: number) =>
+    setLimits((old) => ({ ...old, [kind]: { ...old![kind], [id]: { ...old![kind][id], [k]: value } } }));
+  const field = (label: string, value: number, max: number, change: (n: number) => void, min = 0) => (
+    <label>
+      {label}
+      <input type="number" required min={min} max={max} step={1} value={value} onChange={(e) => change(Number(e.target.value))} />
+    </label>
+  );
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    try {
+      setLimits(await api<Obj>("/rate-limits", "PUT", limits!));
+      notice("Rate limits saved");
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <section className="panel-card setting-panel wide-setting">
+      <div className="setting-icon">
+        <Clock3 size={19} />
+      </div>
+      <div>
+        <h3>Rate limits</h3>
+        <p>Zero means no limit. Runs that do not fit a limit wait in the queue.</p>
+        <div className="settings-line">
+          <span>Requests delayed (stored runs)</span>
+          <b>{delayed}</b>
+        </div>
+        {limits && (
+          <form className="rate-limits" onSubmit={save}>
+            <div className="form-grid">
+              {field("Simultaneous runs", limits.max_concurrent_runs, 10, (n) => set("max_concurrent_runs", n), 1)}
+              {field("Retries on HTTP 429 and 5xx", limits.max_retries, 10, (n) => set("max_retries", n))}
+            </div>
+            {providers.map((p) => (
+              <fieldset key={p.id}>
+                <legend>AI provider: {p.name}</legend>
+                <div className="form-grid">
+                  {field("Requests per minute", limits.providers[p.id]?.requests_per_minute || 0, 10000, (n) => setFor("providers", p.id, "requests_per_minute", n))}
+                  {field("Simultaneous runs", limits.providers[p.id]?.max_concurrent_runs || 0, 10, (n) => setFor("providers", p.id, "max_concurrent_runs", n))}
+                </div>
+              </fieldset>
+            ))}
+            {notificationProviders.map((p) => (
+              <fieldset key={p.id}>
+                <legend>Notifications: {p.name}</legend>
+                <div className="form-grid">
+                  {field("Requests per minute", limits.notification_providers[p.id]?.requests_per_minute || 0, 10000, (n) => setFor("notification_providers", p.id, "requests_per_minute", n))}
+                </div>
+              </fieldset>
+            ))}
+            <label className="rate-limits-check">
+              <input type="checkbox" checked={limits.keep_invalid_responses} onChange={(e) => set("keep_invalid_responses", e.target.checked)} />
+              Keep the shape of model responses that are not valid JSON (punctuation and length, text masked).
+            </label>
+            <button className="btn primary">Save rate limits</button>
+          </form>
+        )}
+        {err && <p role="alert">{err}</p>}
+      </div>
+    </section>
   );
 }
 
@@ -3494,6 +3582,21 @@ function RunDetail({ run, close }: { run: Obj; close: () => void }) {
           </b>
         </div>
       </div>
+      {(run.delayed_requests > 0 || (run.status === "queued" && run.not_before)) && (
+        <p className="empty-inline">
+          {run.delayed_requests || 0} request(s) delayed by rate limits.
+          {run.status === "queued" && run.not_before && ` Waiting until ${date(run.not_before)}.`}
+        </p>
+      )}
+      {run.invalid_responses?.length > 0 && (
+        <section className="detail-section">
+          <h4>
+            <Terminal size={16} />
+            Invalid model responses (text masked)
+          </h4>
+          <pre className="logs-box">{run.invalid_responses.join("\n\n")}</pre>
+        </section>
+      )}
       {run.model_attempts?.length > 0 && (
         <section className="detail-section">
           <h4>

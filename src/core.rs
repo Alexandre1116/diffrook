@@ -13,11 +13,21 @@ use std::{
     sync::Arc,
 };
 
+/// The providers a running job may call and, for jobs that write code, the
+/// repository it may publish to.
+pub struct RunSlot {
+    pub providers: Vec<String>,
+    pub writes_to: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: SqlitePool,
     pub key: Arc<[u8; 32]>,
     pub client: reqwest::Client,
+    pub throttle: Arc<crate::limits::Throttle>,
+    /// Runs being executed, with what each one occupies.
+    pub running: Arc<std::sync::Mutex<std::collections::HashMap<String, RunSlot>>>,
     pub setup_token: Arc<String>,
     pub data_dir: PathBuf,
     pub cancellations: Arc<
@@ -85,6 +95,7 @@ impl AppState {
         let db_path = data_dir.join("diffrook.sqlite");
         let db = crate::db::open(db_path.to_str().context("database path is not UTF-8")?).await?;
         let license = crate::licensing::License::load(&db).await?;
+        let throttle = Arc::new(crate::limits::Throttle::persistent(db.clone()).await?);
         let setup_token = if !security.local_login {
             String::new()
         } else if let Some(token) = std::env::var("DIFFROOK_SETUP_TOKEN")
@@ -122,6 +133,8 @@ impl AppState {
             db,
             key: Arc::new(key),
             client,
+            throttle,
+            running: Default::default(),
             setup_token: Arc::new(setup_token.trim().to_owned()),
             data_dir,
             cancellations: Arc::new(tokio::sync::Mutex::new(Default::default())),

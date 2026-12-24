@@ -73,6 +73,17 @@ After the first automation is saved, the app shows a one-time invitation to star
 Diffrook on GitHub. It is optional and can be dismissed. The app never stars a
 repository on your behalf.
 
+### Rate limits and retries
+
+**Settings → Rate limits** is stored in the database. Untouched, nothing changes: one run at a time, no retries and no limits.
+
+- **Retries** (0–10): HTTP 429 and 5xx answers from an AI provider are retried on the same model, after `Retry-After` when sent and otherwise after 1, 2, 4… seconds (at most 64), before any fallback. Waits count against the run timeout. If the wait does not fit, the next fallback is tried; with none left, the run goes back to the queue until the provider's time (at most one hour away, and at most as many times as the retry count). A run that runs out of retries or re-queues fails.
+- **Requests per minute**, per AI provider and per saved notification destination: a run does not start while its primary provider's minute is used up, and a running one waits for a slot. That wait is added to the run timeout. Test buttons count too and are refused when over the limit.
+- **Simultaneous runs** (1–10, and optionally per AI provider, counting fallbacks): other runs stay `queued`. Fix runs on the same repository never overlap.
+- **Invalid responses**: optionally keep the shape of answers that are not valid JSON (up to 3,000 characters, start and end). Letters and digits are masked except the answer format's field names, so no text from the model or the repository is stored, while truncation, stray prose and broken quoting stay visible.
+
+Sent requests are recorded, so a restart does not reset the minute. Settings and run details show how many requests were delayed.
+
 ### Fallback models
 
 An automation can list up to three fallback models, each on any configured AI provider. If the primary model returns an error (rate limit, server error, timeout, connection failure, unknown model, rejected key) or output that is not the expected JSON, Diffrook tries the fallbacks in the order shown. The run's **Model attempts** section says which model answered and why the others failed. Tokens used by failed attempts are included in the run's usage.

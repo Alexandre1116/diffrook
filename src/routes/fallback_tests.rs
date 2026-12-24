@@ -6,26 +6,33 @@ use axum::{
 };
 use std::sync::{Arc, Mutex};
 
-const GOOD: &str = r#"{"summary":"Looks fine.","findings":[],"changes":[]}"#;
+pub(super) const GOOD: &str = r#"{"summary":"Looks fine.","findings":[],"changes":[]}"#;
 
 /// What the mock provider does for one model name.
 #[derive(Clone, Copy)]
-enum Mode {
+pub(super) enum Mode {
     Good,
+    /// HTTP 429 with a `Retry-After` of this many seconds.
+    RetryAfter(u64),
+    /// Not JSON, and quoting things that must not be stored.
+    Leaky,
     Status(u16),
     Prose,
     Hang,
 }
 
 #[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<(String, String)>>>);
+pub(super) struct Seen(
+    Arc<Mutex<Vec<(String, String)>>>,
+    pub(super) Arc<Mutex<Vec<std::time::Instant>>>,
+);
 impl Seen {
-    fn models(&self) -> Vec<String> {
+    pub(super) fn models(&self) -> Vec<String> {
         self.0.lock().unwrap().iter().map(|c| c.0.clone()).collect()
     }
 }
 
-async fn listen(app: Router) -> String {
+pub(super) async fn listen(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -56,7 +63,7 @@ async fn code_host(files: usize) -> String {
 
 /// An OpenAI-compatible endpoint that behaves according to the requested model
 /// and bills 10 input and 5 output tokens for every answer, failed or not.
-async fn provider(modes: Vec<(&'static str, Mode)>) -> (String, Seen) {
+pub(super) async fn provider(modes: Vec<(&'static str, Mode)>) -> (String, Seen) {
     let seen = Seen::default();
     let log = seen.clone();
     let app = Router::new().fallback(move |headers: HeaderMap, Json(body): Json<Value>| {
@@ -64,6 +71,7 @@ async fn provider(modes: Vec<(&'static str, Mode)>) -> (String, Seen) {
         async move {
             let model = body["model"].as_str().unwrap().to_owned();
             let auth = headers["authorization"].to_str().unwrap().to_owned();
+            log.1.lock().unwrap().push(std::time::Instant::now());
             let earlier = {
                 let mut calls = log.0.lock().unwrap();
                 calls.push((model.clone(), auth.clone()));
@@ -78,8 +86,17 @@ async fn provider(modes: Vec<(&'static str, Mode)>) -> (String, Seen) {
             let answer = |text: &str| {
                 json!({"choices":[{"message":{"content":text}}],"usage":usage}).to_string()
             };
-            match mode {
+            let mut reply = HeaderMap::new();
+            if let Mode::RetryAfter(seconds) = mode {
+                reply.insert("retry-after", seconds.into());
+            }
+            let (status, text) = match mode {
                 Mode::Good => (StatusCode::OK, answer(GOOD)),
+                Mode::RetryAfter(_) => (StatusCode::TOO_MANY_REQUESTS, "slow down".into()),
+                Mode::Leaky => (
+                    StatusCode::OK,
+                    answer(&format!("Sorry: password=hunter2, you sent {auth}")),
+                ),
                 Mode::Prose => (StatusCode::OK, answer("Sure! Here is my review.")),
                 // Echo the key, as some gateways do in their error text.
                 Mode::Status(code) => (
@@ -87,21 +104,22 @@ async fn provider(modes: Vec<(&'static str, Mode)>) -> (String, Seen) {
                     json!({"error":format!("rejected {auth}"),"usage":usage}).to_string(),
                 ),
                 Mode::Hang => std::future::pending().await,
-            }
+            };
+            (status, reply, text)
         }
     });
     (listen(app).await, seen)
 }
 
-struct Setup {
+pub(super) struct Setup {
     _dir: tempfile::TempDir,
-    state: AppState,
+    pub(super) state: AppState,
 }
 
 impl Setup {
     /// `providers` are (base_url, api_key); the first is the primary. Model
     /// names are `m0`, `m1`, ... in the same order.
-    async fn new(providers: &[(&str, &str)], timeout: u64, files: usize) -> Self {
+    pub(super) async fn new(providers: &[(&str, &str)], timeout: u64, files: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::with_security(dir.path(), Default::default())
             .await
@@ -149,7 +167,7 @@ impl Setup {
         Self { _dir: dir, state }
     }
 
-    async fn run(&self) -> Value {
+    pub(super) async fn run(&self) -> Value {
         let processed = tokio::time::timeout(Duration::from_secs(20), process_queued(&self.state));
         assert!(processed.await.expect("run did not finish").unwrap());
         let body: String = sqlx::query_scalar("SELECT body FROM runs")
@@ -160,7 +178,7 @@ impl Setup {
     }
 }
 
-fn mocked<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+pub(super) fn mocked<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
     crate::network::with_private_mock(f)
 }
 

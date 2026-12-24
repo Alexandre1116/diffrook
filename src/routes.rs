@@ -1,7 +1,8 @@
 use crate::{
     auth,
-    core::{error, AppState},
+    core::{error, AppState, RunSlot},
     db,
+    limits::{RateLimits, Requeue, RunControl},
 };
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
@@ -39,6 +40,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/dashboard", get(dashboard))
         .route("/api/rewind", get(rewind))
         .route("/api/license", get(license_status))
+        .route(
+            "/api/rate-limits",
+            get(get_rate_limits).put(put_rate_limits),
+        )
         .route(
             "/api/license/beta-plan",
             post(select_beta_plan).layer(DefaultBodyLimit::max(16 * 1024)),
@@ -220,6 +225,75 @@ async fn list_notification_providers(State(s): State<AppState>, h: HeaderMap) ->
 }
 async fn list_automations(State(s): State<AppState>, h: HeaderMap) -> Response {
     list_objects(&s, &h, "automations").await
+}
+
+async fn get_rate_limits(State(s): State<AppState>, h: HeaderMap) -> Response {
+    if let Err(r) = guard(&s, &h, false).await {
+        return r;
+    }
+    let delayed = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(json_extract(body,'$.delayed_requests')),0) FROM runs",
+    )
+    .fetch_one(&s.db)
+    .await;
+    match (RateLimits::load(&s.db).await, delayed) {
+        (Ok(limits), Ok(delayed)) => {
+            Json(json!({"limits":limits,"delayed_requests":delayed})).into_response()
+        }
+        (Err(e), _) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+        (_, Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+async fn put_rate_limits(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(value): Json<Value>,
+) -> Response {
+    if let Err(r) = guard(&s, &h, true).await {
+        return r;
+    }
+    let mut limits: RateLimits = match serde_json::from_value(value) {
+        Ok(limits) => limits,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    if let Err(e) = limits.validate() {
+        return error(StatusCode::BAD_REQUEST, e);
+    }
+    // Entries for providers deleted meanwhile are dropped.
+    for (kind, ids) in [
+        (
+            "providers",
+            limits.providers.keys().cloned().collect::<Vec<_>>(),
+        ),
+        (
+            "notification_providers",
+            limits.notification_providers.keys().cloned().collect(),
+        ),
+    ] {
+        for id in ids {
+            match db::object(&s.db, kind, &id).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if kind == "providers" {
+                        limits.providers.remove(&id);
+                    } else {
+                        limits.notification_providers.remove(&id);
+                    }
+                }
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+            }
+        }
+    }
+    match limits.save(&s.db).await {
+        Ok(()) => Json(limits).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+/// A connection test is a request too: refuse it rather than exceed the limit.
+async fn over_limit(s: &AppState, key: &str, limit: u32) -> Option<Response> {
+    let wait = s.throttle.take(key, limit).await.err()?;
+    let message = format!("Rate limit reached; try again in {}s", wait.as_secs() + 1);
+    Some(Json(json!({"ok":false,"message":message})).into_response())
 }
 
 const MAX_FALLBACKS: usize = 3;
@@ -953,11 +1027,21 @@ pub fn start_worker(state: AppState) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
-            match process_queued(&state).await {
-                Ok(true) => {}
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::error!("worker error: {e}");
+            loop {
+                match claim_run(&state).await {
+                    Ok(Some(job)) => {
+                        let state = state.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = job.execute(&state).await {
+                                tracing::error!("worker error: {e}");
+                            }
+                        });
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::error!("worker error: {e}");
+                        break;
+                    }
                 }
             }
         }
@@ -976,69 +1060,239 @@ async fn recover_runs(s: &AppState) -> anyhow::Result<()> {
     }
     Ok(())
 }
-async fn process_queued(s: &AppState) -> anyhow::Result<bool> {
-    let update_guard = s.update_lock.lock().await;
-    if *s.restart.borrow() {
-        return Ok(false);
+/// Releases what a run occupies, even if its task panics.
+struct SlotGuard {
+    running: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, RunSlot>>>,
+    id: String,
+}
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
     }
-    let mut tx = s.db.begin().await?;
-    let row =
-        sqlx::query("SELECT id,body FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1")
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(row) = row else {
-        tx.rollback().await?;
-        return Ok(false);
-    };
-    let id: String = row.get("id");
-    let mut run: Value = serde_json::from_str(&row.get::<String, _>("body"))?;
-    run["status"] = json!("running");
-    run["started_at"] = json!(chrono::Utc::now().to_rfc3339());
-    let update =
-        sqlx::query("UPDATE runs SET status='running',body=? WHERE id=? AND status='queued'")
-            .bind(run.to_string())
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-    tx.commit().await?;
-    drop(update_guard);
-    if update.rows_affected() == 0 {
-        return Ok(false);
-    }
-    let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-    s.cancellations.lock().await.insert(id.clone(), cancel_tx);
-    let usage: std::sync::Arc<std::sync::Mutex<crate::providers::TokenUsage>> =
-        std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let attempts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-    let result = execute_run(s, &run, &mut cancel_rx, &usage, &attempts).await;
-    let reported = *usage
+}
+
+struct Job {
+    run: Value,
+    limits: RateLimits,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    slot: SlotGuard,
+}
+
+/// What the run would occupy, or None while a configured limit leaves no room.
+async fn free_slot(
+    s: &AppState,
+    limits: &RateLimits,
+    run: &Value,
+) -> anyhow::Result<Option<RunSlot>> {
+    let automation = db::object(
+        &s.db,
+        "automations",
+        run["automation_id"].as_str().unwrap_or(""),
+    )
+    .await?
+    .unwrap_or_default();
+    let mut providers: Vec<String> = std::iter::once(&automation)
+        .chain(fallbacks(&automation))
+        .filter_map(|m| m["provider_id"].as_str().map(str::to_owned))
+        .collect();
+    providers.dedup();
+    // Runs that publish code to the same repository stay one at a time.
+    let writes_to = matches!(
+        automation["action"].as_str(),
+        Some("fix_pr" | "solve_issue")
+    )
+    .then(|| format!("{}|{}", run["connection_id"], run["trigger"]["repository"]));
+    let running = s
+        .running
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match result {
-        Ok(output) => finish_run(&mut run, Some(output), None, reported)?,
-        Err(e) => {
-            let message = redact_error(s, &run, &e.to_string()).await;
-            finish_run(&mut run, None, Some(message), reported)?;
+    if writes_to.is_some() && running.values().any(|r| r.writes_to == writes_to) {
+        return Ok(None);
+    }
+    for id in &providers {
+        let max = limits.provider(id).max_concurrent_runs as usize;
+        let busy = running
+            .values()
+            .filter(|r| r.providers.contains(id))
+            .count();
+        if max > 0 && busy >= max {
+            return Ok(None);
         }
     }
-    let attempts = attempts
+    if let Some(primary) = providers.first() {
+        let rpm = limits.provider(primary).requests_per_minute;
+        if !s.throttle.has_slot(&format!("p:{primary}"), rpm) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(RunSlot {
+        providers,
+        writes_to,
+    }))
+}
+
+/// Marks the oldest run that fits the limits as running. Only the worker calls
+/// this, so two claims never race.
+async fn claim_run(s: &AppState) -> anyhow::Result<Option<Job>> {
+    let update_guard = s.update_lock.lock().await;
+    if *s.restart.borrow() {
+        return Ok(None);
+    }
+    let limits = RateLimits::load(&s.db).await?;
+    let busy = s
+        .running
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    if !attempts.is_empty() {
-        run["model_attempts"] = json!(attempts);
+        .len();
+    if busy >= limits.max_concurrent_runs as usize {
+        return Ok(None);
     }
-    run["finished_at"] = json!(chrono::Utc::now().to_rfc3339());
-    persist_run(s, &run).await?;
-    s.cancellations.lock().await.remove(&id);
-    Ok(true)
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT body FROM runs WHERE status='queued' ORDER BY created_at",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for body in rows {
+        let mut run: Value = serde_json::from_str(&body)?;
+        let waiting = run["not_before"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .is_some_and(|t| t > chrono::Utc::now());
+        if waiting {
+            continue;
+        }
+        let Some(slot) = free_slot(s, &limits, &run).await? else {
+            continue;
+        };
+        let id = run["id"].as_str().unwrap_or("").to_owned();
+        run["status"] = json!("running");
+        run["started_at"] = json!(chrono::Utc::now().to_rfc3339());
+        if let Some(fields) = run.as_object_mut() {
+            fields.remove("not_before");
+        }
+        let update =
+            sqlx::query("UPDATE runs SET status='running',body=? WHERE id=? AND status='queued'")
+                .bind(run.to_string())
+                .bind(&id)
+                .execute(&s.db)
+                .await?;
+        // Cancelled since it was read.
+        if update.rows_affected() == 0 {
+            continue;
+        }
+        s.running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.clone(), slot);
+        let (cancel_tx, cancel) = tokio::sync::watch::channel(false);
+        s.cancellations.lock().await.insert(id.clone(), cancel_tx);
+        drop(update_guard);
+        return Ok(Some(Job {
+            run,
+            limits,
+            cancel,
+            slot: SlotGuard {
+                running: s.running.clone(),
+                id,
+            },
+        }));
+    }
+    Ok(None)
+}
+
+impl Job {
+    async fn execute(self, s: &AppState) -> anyhow::Result<()> {
+        let Job {
+            mut run,
+            limits,
+            mut cancel,
+            slot,
+        } = self;
+        // Spend and delays from before the run was queued again still count.
+        let earlier = &run["usage"];
+        let usage = std::sync::Arc::new(std::sync::Mutex::new(crate::providers::TokenUsage {
+            input: earlier["input_tokens"].as_u64(),
+            output: earlier["output_tokens"].as_u64(),
+            reported: earlier.is_object(),
+        }));
+        let requeues = run["rate_limit_requeues"].as_u64().unwrap_or(0) as u32;
+        let control = std::sync::Arc::new(RunControl::new(
+            limits,
+            s.throttle.clone(),
+            Duration::from_secs(600),
+            requeues,
+        ));
+        let result = execute_run(s, &run, &mut cancel, &usage, &control).await;
+        let reported = *usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, mut lines) in [
+            ("model_attempts", control.attempts()),
+            ("invalid_responses", control.invalid_responses()),
+        ] {
+            if !lines.is_empty() {
+                let mut all: Vec<String> =
+                    serde_json::from_value(run[key].take()).unwrap_or_default();
+                all.append(&mut lines);
+                run[key] = json!(all);
+            }
+        }
+        if control.delayed() > 0 {
+            run["delayed_requests"] =
+                json!(run["delayed_requests"].as_u64().unwrap_or(0) + control.delayed());
+        }
+        let requeue = result
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<Requeue>())
+            .map(|r| r.wait);
+        if let Some(wait) = requeue {
+            run["status"] = json!("queued");
+            run["started_at"] = Value::Null;
+            run["rate_limit_requeues"] = json!(requeues + 1);
+            run["not_before"] =
+                json!((chrono::Utc::now() + chrono::Duration::from_std(wait)?).to_rfc3339());
+            if reported.reported {
+                run["usage"] = reported.json();
+            }
+        } else {
+            match result {
+                Ok(output) => finish_run(&mut run, Some(output), None, reported)?,
+                Err(e) => {
+                    let message = redact_error(s, &run, &e.to_string()).await;
+                    finish_run(&mut run, None, Some(message), reported)?;
+                }
+            }
+            run["finished_at"] = json!(chrono::Utc::now().to_rfc3339());
+        }
+        let id = slot.id.clone();
+        // Drop the cancel channel first: once the run reads as queued, a cancel
+        // request must take the queued path.
+        s.cancellations.lock().await.remove(&id);
+        // Free the slot before the run can be claimed again, or releasing it
+        // later would free the new claim's slot.
+        drop(slot);
+        persist_run(s, &run).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+async fn process_queued(s: &AppState) -> anyhow::Result<bool> {
+    match claim_run(s).await? {
+        Some(job) => job.execute(s).await.map(|()| true),
+        None => Ok(false),
+    }
 }
 async fn execute_run(
     s: &AppState,
     run: &Value,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
     usage: &std::sync::Arc<std::sync::Mutex<crate::providers::TokenUsage>>,
-    attempts: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    control: &std::sync::Arc<RunControl>,
 ) -> anyhow::Result<crate::types::RunOutput> {
     let mut automation = db::object(
         &s.db,
@@ -1104,15 +1358,27 @@ async fn execute_run(
         provider,
         trigger,
         fallbacks: fallback_models,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(timeout),
-        attempts: attempts.clone(),
+        control: control.clone(),
         client: s.client.clone(),
         usage: usage.clone(),
         organization_restriction: s.license.organization_repository_restriction(),
     };
+    control.start(Duration::from_secs(timeout));
     let future = crate::engine::execute(context);
     tokio::pin!(future);
-    tokio::select! {_ = tokio::time::sleep(Duration::from_secs(timeout))=>Err(anyhow::anyhow!("Run timed out after {timeout} seconds")),_ = cancel_rx.changed()=>Err(anyhow::anyhow!("Run cancelled")),result=&mut future=>result}
+    loop {
+        // Waiting for our own request limit moves the deadline, so re-read it.
+        let deadline = control.deadline();
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                if tokio::time::Instant::now() >= control.deadline() {
+                    anyhow::bail!("Run timed out after {timeout} seconds");
+                }
+            }
+            _ = cancel_rx.changed() => anyhow::bail!("Run cancelled"),
+            result = &mut future => return result,
+        }
+    }
 }
 async fn resolve_notification_providers(
     s: &AppState,
@@ -1737,6 +2003,14 @@ async fn test_provider(
     if let Err(e) = s.reveal("providers", &mut p) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    let limits = match RateLimits::load(&s.db).await {
+        Ok(limits) => limits,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let rpm = limits.provider(&id).requests_per_minute;
+    if let Some(refused) = over_limit(&s, &format!("p:{id}"), rpm).await {
+        return refused;
+    }
     match crate::providers::test_provider(&p, &s.client).await {
         Ok(m) => Json(json!({"ok":true,"message":m})).into_response(),
         Err(e) => Json(json!({"ok":false,"message":e.to_string()})).into_response(),
@@ -1757,6 +2031,13 @@ async fn test_notification_provider(
     };
     if let Err(e) = s.reveal("notification_providers", &mut p) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let limits = match RateLimits::load(&s.db).await {
+        Ok(limits) => limits,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Some(refused) = over_limit(&s, &format!("n:{id}"), limits.notification_rpm(&id)).await {
+        return refused;
     }
     match crate::notifications::send(
         &p,
@@ -1924,6 +2205,8 @@ fn matches_command(body: &str, command: &str) -> bool {
 }
 #[cfg(test)]
 mod fallback_tests;
+#[cfg(test)]
+mod limit_tests;
 
 #[cfg(test)]
 mod tests {
