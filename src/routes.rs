@@ -222,6 +222,12 @@ async fn list_automations(State(s): State<AppState>, h: HeaderMap) -> Response {
     list_objects(&s, &h, "automations").await
 }
 
+const MAX_FALLBACKS: usize = 3;
+
+fn fallbacks(automation: &Value) -> impl Iterator<Item = &Value> {
+    automation["fallbacks"].as_array().into_iter().flatten()
+}
+
 fn validate(kind: &str, v: &Value) -> Result<(), String> {
     if !v.is_object() {
         return Err("Expected a JSON object".into());
@@ -364,6 +370,14 @@ fn validate(kind: &str, v: &Value) -> Result<(), String> {
                 if strf(k).is_empty() {
                     return Err(format!("{k} is required"));
                 }
+            }
+            if fallbacks(v).count() > MAX_FALLBACKS {
+                return Err(format!(
+                    "At most {MAX_FALLBACKS} fallback models are allowed"
+                ));
+            }
+            if fallbacks(v).any(|f| f["provider_id"].as_str().is_none_or(str::is_empty)) {
+                return Err("Choose an AI provider for every fallback model".into());
             }
             if v["repositories"]
                 .as_array()
@@ -585,6 +599,20 @@ async fn object_write(
                 );
             }
         }
+        for fallback in fallbacks(&v) {
+            if db::object(
+                &s.db,
+                "providers",
+                fallback["provider_id"].as_str().unwrap_or(""),
+            )
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+            {
+                return error(StatusCode::BAD_REQUEST, "Unknown fallback provider");
+            }
+        }
         for n in v["notifications"].as_array().into_iter().flatten() {
             let Some(id) = n["provider_id"].as_str() else {
                 continue;
@@ -781,6 +809,8 @@ async fn object_delete(s: AppState, h: HeaderMap, kind: &str, id: String) -> Res
                         .is_some_and(|ns| ns.iter().any(|n| n["provider_id"].as_str() == Some(&id)))
                 } else {
                     a[field].as_str() == Some(&id)
+                        || (kind == "providers"
+                            && fallbacks(a).any(|f| f["provider_id"].as_str() == Some(&id)))
                 }
             })
         }) {
@@ -979,7 +1009,8 @@ async fn process_queued(s: &AppState) -> anyhow::Result<bool> {
     s.cancellations.lock().await.insert(id.clone(), cancel_tx);
     let usage: std::sync::Arc<std::sync::Mutex<crate::providers::TokenUsage>> =
         std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let result = execute_run(s, &run, &mut cancel_rx, &usage).await;
+    let attempts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let result = execute_run(s, &run, &mut cancel_rx, &usage, &attempts).await;
     let reported = *usage
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -989,6 +1020,13 @@ async fn process_queued(s: &AppState) -> anyhow::Result<bool> {
             let message = redact_error(s, &run, &e.to_string()).await;
             finish_run(&mut run, None, Some(message), reported)?;
         }
+    }
+    let attempts = attempts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if !attempts.is_empty() {
+        run["model_attempts"] = json!(attempts);
     }
     run["finished_at"] = json!(chrono::Utc::now().to_rfc3339());
     persist_run(s, &run).await?;
@@ -1000,6 +1038,7 @@ async fn execute_run(
     run: &Value,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
     usage: &std::sync::Arc<std::sync::Mutex<crate::providers::TokenUsage>>,
+    attempts: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) -> anyhow::Result<crate::types::RunOutput> {
     let mut automation = db::object(
         &s.db,
@@ -1035,6 +1074,24 @@ async fn execute_run(
     .await?
     .ok_or_else(|| anyhow::anyhow!("provider not found"))?;
     s.reveal("providers", &mut provider)?;
+    let mut fallback_models = Vec::new();
+    for fallback in fallbacks(&automation) {
+        let mut provider = db::object(
+            &s.db,
+            "providers",
+            fallback["provider_id"].as_str().unwrap_or(""),
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("fallback provider not found"))?;
+        s.reveal("providers", &mut provider)?;
+        fallback_models.push(crate::types::Fallback {
+            provider,
+            model: fallback["model"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned),
+        });
+    }
     let timeout = automation["limits"]["timeout_seconds"]
         .as_u64()
         .unwrap_or(600)
@@ -1046,6 +1103,9 @@ async fn execute_run(
         connection: conn,
         provider,
         trigger,
+        fallbacks: fallback_models,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(timeout),
+        attempts: attempts.clone(),
         client: s.client.clone(),
         usage: usage.clone(),
         organization_restriction: s.license.organization_repository_restriction(),
@@ -1116,18 +1176,18 @@ async fn redact_error(s: &AppState, run: &Value, error: &str) -> String {
                 }
             }
         }
-        if let Ok(Some(mut p)) =
-            db::object(&s.db, "providers", a["provider_id"].as_str().unwrap_or("")).await
+        for id in std::iter::once(&a)
+            .chain(fallbacks(&a))
+            .filter_map(|model| model["provider_id"].as_str())
         {
-            let _ = s.reveal("providers", &mut p);
-            if let Some(x) = p["api_key"].as_str() {
-                if !x.is_empty() {
-                    secrets.push(x.to_owned())
-                }
-            }
-            if let Some(x) = p["base_url"].as_str() {
-                if !x.is_empty() {
-                    secrets.push(x.to_owned())
+            if let Ok(Some(mut p)) = db::object(&s.db, "providers", id).await {
+                let _ = s.reveal("providers", &mut p);
+                for key in ["api_key", "base_url"] {
+                    if let Some(x) = p[key].as_str() {
+                        if !x.is_empty() {
+                            secrets.push(x.to_owned())
+                        }
+                    }
                 }
             }
         }
@@ -1862,6 +1922,9 @@ fn matches_command(body: &str, command: &str) -> bool {
             .next()
             .is_none_or(char::is_whitespace)
 }
+#[cfg(test)]
+mod fallback_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

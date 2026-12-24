@@ -53,8 +53,11 @@ jobs:
             image --scanners vuln --severity HIGH,CRITICAL --ignorefile /.trivyignore.yaml --exit-code 1 diffrook:test
       - name: Container integration smoke test
         run: |
+          # The smoke test enables automatic updates. Keep the container away from
+          # real releases, or a newer one installs itself and restarts mid-test.
           docker run -d --name diffrook-smoke -p 127.0.0.1:18080:8080 \
             --add-host host.docker.internal:host-gateway \
+            --add-host api.github.com:127.0.0.1 \
             -e DIFFROOK_OUTBOUND_PRIVATE_HOSTS=host.docker.internal \
             -e DIFFROOK_SETUP_TOKEN=smoke-setup-token diffrook:test
           for attempt in $(seq 1 30); do

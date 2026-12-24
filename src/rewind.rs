@@ -90,8 +90,11 @@ pub fn summarize(
         if let Some(repo) = repo {
             *repos.entry(repo.to_owned()).or_default() += 1;
         }
-        if let Some(model) = run["output"]["usage"]["model"].as_str() {
-            *models.entry(model.to_owned()).or_default() += 1;
+        // A run whose passes were answered by different models lists them all.
+        if let Some(used) = run["output"]["usage"]["model"].as_str() {
+            for model in used.split(", ") {
+                *models.entry(model.to_owned()).or_default() += 1;
+            }
         }
         let parse = |key: &str| {
             run[key]
@@ -207,6 +210,18 @@ mod tests {
         assert_eq!(hours.len(), 24);
         assert_eq!((hours[9], hours[10]), (&json!(1), &json!(2)));
         assert_eq!(r["busiest_day"]["date"], "2026-03-01");
+    }
+
+    #[test]
+    fn a_run_answered_by_two_models_counts_each_one() {
+        let mut mixed = run("succeeded", "2026-03-01T10:00:00Z", "a/b", json!([]));
+        mixed["output"]["usage"]["model"] = json!("m1, m2");
+        let plain = run("succeeded", "2026-03-02T10:00:00Z", "a/b", json!([]));
+        let r = recap(&[mixed, plain], 2026, Tz::UTC);
+        assert_eq!(
+            r["top_models"],
+            json!([{"name": "m1", "count": 2}, {"name": "m2", "count": 1}])
+        );
     }
 
     #[test]

@@ -2634,3 +2634,40 @@ button:disabled {
 .legal-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; padding: 14px 8px; font-size: 12px; }
 .legal-links a { color: var(--muted, #8898ad); text-decoration: underline; text-underline-offset: 3px; }
 .legal-links a:hover { color: var(--text, #edf4fb); }
+
+.fallbacks {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.fallbacks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+.fallbacks-head small {
+  display: block;
+  color: #828c9f;
+  font-size: 9px;
+}
+.fallback-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.fallback-order {
+  font-size: 10px;
+  color: #828c9f;
+}
+.fallback-row select,
+.fallback-row input {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 34px;
+}
+.fallback-row .icon-btn:disabled {
+  opacity: 0.35;
+}

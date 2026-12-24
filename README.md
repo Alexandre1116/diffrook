@@ -73,6 +73,12 @@ After the first automation is saved, the app shows a one-time invitation to star
 Diffrook on GitHub. It is optional and can be dismissed. The app never stars a
 repository on your behalf.
 
+### Fallback models
+
+An automation can list up to three fallback models, each on any configured AI provider. If the primary model returns an error (rate limit, server error, timeout, connection failure, unknown model, rejected key) or output that is not the expected JSON, Diffrook tries the fallbacks in the order shown. The run's **Model attempts** section says which model answered and why the others failed. Tokens used by failed attempts are included in the run's usage.
+
+The automation's timeout covers all attempts. While there is still a model to fall back to, each call gets at most an equal share of the time left, so raise the timeout if your primary model is slow. A provider used as a fallback cannot be deleted. Fallbacks receive the same repository content as the primary model, so only add providers you trust with it.
+
 Each automation has its own model. Models must follow structured-output instructions for findings and file changes. Provider compatibility and review quality depend on the configured model. The application never treats model output as permission to enable a write action.
 
 ## Rewind

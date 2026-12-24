@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Plans, { type PlanCatalog } from "./Plans";
 import {
+  ArrowDown,
   ArrowDownRight,
+  ArrowUp,
   ArrowRight,
   Bot,
   BellRing,
@@ -112,6 +114,7 @@ const blankAutomation = (): Obj => ({
   connection_id: "",
   provider_id: "",
   model: "",
+  fallbacks: [],
   repositories: [],
   trigger: { ...emptyTrigger },
   filters: {
@@ -2658,6 +2661,7 @@ function AutomationForm({
       id: n.id || crypto.randomUUID(),
     })),
     repositories: [...(item.repositories || [])],
+    fallbacks: [...(item.fallbacks || [])],
   }));
   const [err, setErr] = useState("");
   const [preview, setPreview] = useState<string[]>([]);
@@ -2680,6 +2684,13 @@ function AutomationForm({
         ? [...new Set([...(v.trigger.events || []), event])]
         : v.trigger.events.filter((e: string) => e !== event),
     );
+  const editFallback = (i: number, k: string, val: string) =>
+    upd("fallbacks", v.fallbacks.map((f: Obj, j: number) => (j === i ? { ...f, [k]: val } : f)));
+  const moveFallback = (i: number, step: number) => {
+    const items = [...v.fallbacks];
+    [items[i], items[i + step]] = [items[i + step], items[i]];
+    upd("fallbacks", items);
+  };
   const addNotification = () => {
     const provider = notificationProviders[0];
     upd("notifications", [
@@ -2730,6 +2741,10 @@ function AutomationForm({
     }
     if (!v.connection_id || !v.provider_id) {
       setErr("Choose a connection and an AI provider.");
+      return;
+    }
+    if (v.fallbacks.some((f: Obj) => !f.provider_id)) {
+      setErr("Choose an AI provider for every fallback model.");
       return;
     }
     if (v.repositories.some((r: string) => !/^~?[-\w.]+(\/[-\w.]+)+$/.test(r))) {
@@ -2850,6 +2865,58 @@ function AutomationForm({
               </span>
               <Switch checked={v.enabled} onChange={(x) => upd("enabled", x)} />
             </label>
+          </div>
+          <div className="fallbacks">
+            <div className="fallbacks-head">
+              <span>
+                <b>Fallback models</b>
+                <small>
+                  Tried in this order if the model above fails or returns unusable output. Up to 3.
+                </small>
+              </span>
+              <button
+                type="button"
+                className="btn secondary small"
+                disabled={v.fallbacks.length >= 3}
+                onClick={() => upd("fallbacks", [...v.fallbacks, { provider_id: "", model: "" }])}
+              >
+                <Plus size={14} />
+                Add fallback
+              </button>
+            </div>
+            {v.fallbacks.map((f: Obj, i: number) => (
+              <div className="fallback-row" key={i}>
+                <span className="fallback-order">{i + 1}.</span>
+                <select
+                  aria-label={`Fallback ${i + 1} AI provider`}
+                  value={f.provider_id}
+                  onChange={(e) => editFallback(i, "provider_id", e.target.value)}
+                  required
+                >
+                  <option value="">Choose a provider</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} · {p.kind}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label={`Fallback ${i + 1} model`}
+                  value={f.model || ""}
+                  onChange={(e) => editFallback(i, "model", e.target.value)}
+                  placeholder="Use provider default"
+                />
+                <button type="button" className="icon-btn" aria-label={`Move fallback ${i + 1} up`} disabled={i === 0} onClick={() => moveFallback(i, -1)}>
+                  <ArrowUp size={15} />
+                </button>
+                <button type="button" className="icon-btn" aria-label={`Move fallback ${i + 1} down`} disabled={i === v.fallbacks.length - 1} onClick={() => moveFallback(i, 1)}>
+                  <ArrowDown size={15} />
+                </button>
+                <button type="button" className="icon-btn danger-icon" aria-label={`Remove fallback ${i + 1}`} onClick={() => upd("fallbacks", v.fallbacks.filter((_: Obj, j: number) => j !== i))}>
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
           </div>
           <div className="field-callout">
             <ShieldCheck size={16} />
@@ -3427,6 +3494,15 @@ function RunDetail({ run, close }: { run: Obj; close: () => void }) {
           </b>
         </div>
       </div>
+      {run.model_attempts?.length > 0 && (
+        <section className="detail-section">
+          <h4>
+            <Sparkles size={16} />
+            Model attempts
+          </h4>
+          <pre className="logs-box">{run.model_attempts.join("\n")}</pre>
+        </section>
+      )}
       <section className="detail-section">
         <h4>
           <TriangleAlert size={16} />

@@ -45,10 +45,14 @@ object!(NotificationProvider {
     url: String
 });
 object!(Automation { name: String, description: String, enabled: bool,
-    connection_id: String, provider_id: String, model: String,
+    connection_id: String, provider_id: String, model: String, fallbacks: Vec<Fallback>,
     repositories: Vec<String>, action: String, instructions: String,
     trigger: Trigger, filters: Filters, limits: Limits, fix: Fix,
     notifications: Vec<Notification> });
+input!(Fallback {
+    provider_id: String,
+    model: String
+});
 input!(Trigger { events: Vec<String>, command: String, schedule_enabled: bool,
     cron: String, timezone: String, schedule_target: String, branch: String });
 input!(Filters { labels: Vec<String>, ignore_drafts: bool, allowed_actors: Vec<String>,
@@ -78,6 +82,11 @@ pub fn sanitize(kind: &str, value: Value) -> Result<Value, String> {
         for field in ["trigger", "filters", "limits", "fix"] {
             if value.get(field).is_some_and(|v| !v.is_object()) {
                 return Err(format!("{field} must be an object"));
+            }
+        }
+        if let Some(items) = value.get("fallbacks").and_then(Value::as_array) {
+            if items.iter().any(|v| !v.is_object()) {
+                return Err("Fallback models must be objects".into());
             }
         }
         if let Some(items) = value.get("notifications").and_then(Value::as_array) {
