@@ -1,5 +1,29 @@
 # Official releases and upgrades
 
+## 1.1.0
+
+- Diffrook Rewind, a yearly recap of what your automations did, with story cards
+  and a shareable image that carries totals only.
+- Fallback models. An automation can list other models to try, in order, when the
+  primary one fails. Fallback providers receive the same repository content as the
+  primary.
+- Rate limits and retries for AI providers and notification services, set under
+  Settings, Rate limits.
+
+Retries are off by default, so a provider 429 still fails a run until you enable
+them. Retries and re-queued runs can add token cost. With fallbacks configured the
+primary model only gets its share of the run timeout, so raise the timeout if it
+is slow. Notification URLs saved directly on an automation are not rate limited.
+Some error messages for malformed provider answers have changed.
+
+Back up the stopped data volume before upgrading.
+
+```sh
+git fetch --tags
+git checkout v1.1.0
+docker compose up --build -d
+```
+
 ## 1.0.2
 
 Security-only patch release. No features, app behaviour changes or database
